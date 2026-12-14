@@ -1,0 +1,71 @@
+#!/bin/sh
+set -eu
+
+REPO_ROOT=$(git rev-parse --show-toplevel)
+cd "$REPO_ROOT"
+
+find_uv() {
+  if command -v uv >/dev/null 2>&1; then
+    command -v uv
+    return 0
+  fi
+  if command -v uv.exe >/dev/null 2>&1; then
+    command -v uv.exe
+    return 0
+  fi
+
+  if [ -n "${HOME:-}" ]; then
+    for candidate in \
+      "$HOME/.local/bin/uv" \
+      "$HOME/.local/bin/uv.exe" \
+      "$HOME/.cargo/bin/uv" \
+      "$HOME/.cargo/bin/uv.exe"
+    do
+      if [ -x "$candidate" ] || [ -f "$candidate" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+  fi
+
+  for candidate in "/opt/homebrew/bin/uv" "/usr/local/bin/uv"; do
+    if [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  if [ -n "${USERPROFILE:-}" ]; then
+    if [ -f "$USERPROFILE/.local/bin/uv.exe" ]; then
+      printf '%s\n' "$USERPROFILE/.local/bin/uv.exe"
+      return 0
+    fi
+    win_home=$(printf '%s' "$USERPROFILE" | tr '\\' '/')
+    for candidate in \
+      "$win_home/.local/bin/uv.exe" \
+      "$win_home/.cargo/bin/uv.exe"
+    do
+      if [ -f "$candidate" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+  fi
+
+  return 1
+}
+
+if ! UV_BIN=$(find_uv); then
+  cat >&2 <<'EOF'
+[pre-commit] uv 실행 파일을 찾을 수 없습니다.
+  - Windows (PowerShell): powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+  - macOS (Terminal)    : brew install uv
+EOF
+  exit 1
+fi
+
+if [ ! -f scripts/provision_desk.py ]; then
+  "$UV_BIN" run --no-cache --script scripts/sync_desk.py --heal-links
+fi
+
+exec "$UV_BIN" run --no-cache --script scripts/check_desk.py --pre-commit

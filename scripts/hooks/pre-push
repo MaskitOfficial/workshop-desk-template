@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+
+if [ "${ALLOW_TEMPLATE_RELEASE_PUSH:-0}" = "1" ]; then
+  exit 0
+fi
+
+REMOTE_NAME="${1:-origin}"
+REMOTE_URL="${2:-}"
+
+if [ -z "$REMOTE_URL" ] || [ "$REMOTE_URL" = "$REMOTE_NAME" ]; then
+  REMOTE_URL=$(git remote get-url "$REMOTE_NAME" 2>/dev/null || printf '')
+fi
+
+case "$REMOTE_URL" in
+  *workshop-desk-template*)
+    cat >&2 <<'EOF'
+[MaskitSec Push Guard] 템플릿 원본 저장소(workshop-desk-template)로의 git push가 차단되었습니다.
+
+개인 작업장을 백업하거나 노트북과 사무실 PC 간에 동기화하려면:
+  1. GitHub에서 본인 또는 조직 전용 Private(비공개) 저장소를 새로 생성하세요 (Public 공개 저장소 금지).
+  2. 기존 템플릿 원격(origin)을 제거하고 본인 Private 저장소를 연결한 뒤 푸시하세요:
+     git remote remove origin
+     git remote add origin <내-Private-GitHub-저장소-URL>
+     git push -u origin main
+EOF
+    exit 1
+    ;;
+esac
+
+exit 0

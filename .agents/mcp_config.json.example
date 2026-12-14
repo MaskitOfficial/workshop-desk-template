@@ -1,0 +1,31 @@
+{
+  "_comment": [
+    "Optional Tri-Agent MCP configuration template (.agents/mcp_config.json.example).",
+    "Servers referencing ${ENV_VAR} placeholders are rendered into untracked .agents/mcp_config.json, .mcp.json, and .codex/config.toml only when the variable is non-empty in local .env.",
+    "Run: uv run --no-cache --script scripts/sync_desk.py"
+  ],
+  "mcpServers": {
+    "notion": {
+      "serverUrl": "https://mcp.notion.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${NOTION_MCP_TOKEN}"
+      }
+    },
+    "slack": {
+      "serverUrl": "https://mcp.slack.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${SLACK_MCP_TOKEN}"
+      }
+    },
+    "brave-search": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-brave-search"
+      ],
+      "env": {
+        "BRAVE_API_KEY": "${BRAVE_API_KEY}"
+      }
+    }
+  }
+}

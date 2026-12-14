@@ -1,0 +1,640 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Factory Checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-cache --script scripts/sync_desk.py --check-only
+          uv run --no-cache --script scripts/check_desk.py --preflight
+          uv run --no-cache --script scripts/sync_desk.py
+          uv run --no-cache --script scripts/check_desk.py
+          UV_OFFLINE=1 uv run --no-cache --script .agents/skills/manage-okf-knowledge/scripts/validate_okf.py kb
+          UV_OFFLINE=1 uv run --no-cache --script .agents/skills/explore-okf-knowledge/scripts/search_okf.py kb --sitemap
+
+      - name: Cross-OS Clean-Room E2E Suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --python ">=3.12" python -X utf8 - <<'PY'
+          # -*- coding: utf-8 -*-
+          from __future__ import annotations
+
+          import json
+          import os
+          import shutil
+          import stat
+          import subprocess
+          import sys
+          import tempfile
+          import tomllib
+          import uuid
+          from pathlib import Path
+
+          if hasattr(sys.stdout, "reconfigure"):
+              sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+          if hasattr(sys.stderr, "reconfigure"):
+              sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+          REPO_ROOT = Path.cwd().resolve()
+          UV_BIN = shutil.which("uv") or "uv"
+          GIT_BIN = shutil.which("git") or "git"
+
+
+          def is_ntfs_junction(path: Path) -> bool:
+              if hasattr(os.path, "isjunction"):
+                  return os.path.isjunction(path)
+              if os.name != "nt":
+                  return False
+              try:
+                  st = os.lstat(path)
+              except OSError:
+                  return False
+              if hasattr(stat, "IO_REPARSE_TAG_MOUNT_POINT") and hasattr(st, "st_reparse_tag"):
+                  return st.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+              attrs = getattr(st, "st_file_attributes", 0)
+              reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+              return bool(attrs & reparse_flag) and not path.is_symlink()
+
+
+          def rmtree_force(path: Path) -> None:
+              if not path.exists() and not path.is_symlink() and not is_ntfs_junction(path):
+                  return
+              if path.is_symlink():
+                  if os.name == "nt":
+                      try:
+                          os.rmdir(path)
+                      except OSError:
+                          path.unlink()
+                  else:
+                      path.unlink()
+                  return
+              if is_ntfs_junction(path):
+                  os.rmdir(path)
+                  return
+              if not path.is_dir():
+                  os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+                  path.unlink()
+                  return
+
+              def _handle_readonly(func, p, exc_info):
+                  try:
+                      os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+                  except OSError:
+                      pass
+                  func(p)
+
+              if sys.version_info >= (3, 12):
+                  shutil.rmtree(path, onexc=_handle_readonly)
+              else:
+                  shutil.rmtree(path, onerror=_handle_readonly)
+
+
+          def run(
+              cmd: list[str],
+              cwd: Path,
+              env: dict[str, str] | None = None,
+              expect_ok: bool = True,
+          ) -> subprocess.CompletedProcess[str]:
+              proc = subprocess.run(
+                  cmd,
+                  cwd=str(cwd),
+                  env=env,
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8",
+                  errors="replace",
+                  check=False,
+              )
+              if expect_ok and proc.returncode != 0:
+                  raise AssertionError(
+                      f"Command failed (exit {proc.returncode}) in {cwd}: {cmd}\n"
+                      f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+                  )
+              return proc
+
+
+          def run_bytes(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
+              proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, check=False)
+              if proc.returncode != 0:
+                  raise AssertionError(
+                      f"Command failed (exit {proc.returncode}) in {cwd}: {cmd}\n"
+                      f"STDERR:\n{proc.stderr.decode('utf-8', errors='replace')}"
+                  )
+              return proc
+
+
+          def atomic_replace_text(target: Path, content: str) -> None:
+              tmp = target.parent / f".{target.name}.{uuid.uuid4().hex[:8]}.tmp"
+              tmp.write_text(content, encoding="utf-8", newline="\n")
+              os.replace(tmp, target)
+
+
+          def main() -> None:
+              # 1. Verify 0 symlinks (120000) & 0 CRLF in tracked files
+              ls_s = run([GIT_BIN, "ls-files", "-s"], cwd=REPO_ROOT).stdout
+              symlinks_git = [
+                  line for line in ls_s.splitlines() if line.strip() and line.split(None, 3)[0] == "120000"
+              ]
+              assert not symlinks_git, f"Git index symlinks found: {symlinks_git}"
+
+              tracked = [
+                  p.strip()
+                  for p in run([GIT_BIN, "ls-files"], cwd=REPO_ROOT).stdout.splitlines()
+                  if p.strip()
+              ]
+              crlf_files: list[str] = []
+              for rel in tracked:
+                  fp = REPO_ROOT / rel
+                  assert not fp.is_symlink(), f"Tracked file is a symlink on disk: {rel}"
+                  raw = fp.read_bytes()
+                  if b"\x00" not in raw[:8192] and b"\r\n" in raw:
+                      crlf_files.append(rel)
+              assert not crlf_files, f"CRLF detected in tracked files: {crlf_files}"
+              print("[E2E 1/9 PASS] 0 symlinks (120000) & 0 CRLF in tracked files")
+
+              runner_temp = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()).resolve()
+              e2e_root = runner_temp / f"wdesk-e2e-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+              e2e_root.mkdir(parents=True, exist_ok=True)
+
+              try:
+                  # 2. Clone factory & spawn sibling minsu-desk (default auto strategy)
+                  maskit_dir = e2e_root / "maskit"
+                  maskit_dir.mkdir(parents=True, exist_ok=True)
+                  factory_clone = maskit_dir / "workshop-desk-template"
+                  run([GIT_BIN, "clone", REPO_ROOT.as_posix(), str(factory_clone)], cwd=maskit_dir)
+                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/sync_desk.py"], cwd=factory_clone)
+
+                  run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--no-cache",
+                          "--script",
+                          "scripts/provision_desk.py",
+                          "--slug",
+                          "minsu",
+                          "--owner",
+                          "김민수",
+                          "--role",
+                          "재무 · 인사 · 경영지원",
+                          "--workflows",
+                          "월간 거래처 정산 대사, 사내 규정 질의",
+                          "--outputs",
+                          "엑셀/CSV 원본 -> 합계 검산 대사표 + 웹 리포트",
+                          "--track-slug",
+                          "monthly-settlement",
+                          "--track-title",
+                          "월간 거래처 정산 대사",
+                          "--track-summary",
+                          "다중 거래처 정산 내역 병합 및 행 수·합계 금액 0원 차액 자동 검산 트랙",
+                      ],
+                      cwd=factory_clone,
+                  )
+
+                  factory_status = run([GIT_BIN, "status", "--porcelain"], cwd=factory_clone).stdout.strip()
+                  assert factory_status == "", f"Factory was mutated: {factory_status!r}"
+                  assert not (factory_clone / ".env").exists(), "Factory must not create .env"
+
+                  minsu_desk = maskit_dir / "minsu-desk"
+                  assert minsu_desk.is_dir(), "minsu-desk was not created"
+                  assert not (minsu_desk / "LICENSE").exists(), "LICENSE must not be copied to spawned desk"
+                  assert not (minsu_desk / ".github").exists(), ".github must not be copied to spawned desk"
+
+                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/check_desk.py"], cwd=minsu_desk)
+                  env_offline = dict(os.environ)
+                  env_offline["UV_OFFLINE"] = "1"
+                  okf_proc = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--no-cache",
+                          "--script",
+                          ".agents/skills/manage-okf-knowledge/scripts/validate_okf.py",
+                          "kb",
+                      ],
+                      cwd=minsu_desk,
+                      env=env_offline,
+                  )
+                  assert "0 error(s), 0 warning(s)" in okf_proc.stdout, okf_proc.stdout
+                  head_claude = run_bytes([GIT_BIN, "show", "HEAD:CLAUDE.md"], cwd=minsu_desk).stdout
+                  assert head_claude == b"@AGENTS.md\n", f"Unexpected HEAD:CLAUDE.md: {head_claude!r}"
+
+                  # Live skill test WITHOUT running sync_desk.py
+                  live_skill_dir = minsu_desk / ".agents" / "skills" / "my-report"
+                  live_skill_dir.mkdir(parents=True, exist_ok=True)
+                  live_content = "---\nname: my-report\ndescription: live link test\n---\n# Live Report\n"
+                  (live_skill_dir / "SKILL.md").write_text(live_content, encoding="utf-8", newline="\n")
+                  mirrored_skill = minsu_desk / ".claude" / "skills" / "my-report" / "SKILL.md"
+                  assert mirrored_skill.is_file(), "Live skill was not immediately visible via .claude/skills"
+                  assert mirrored_skill.read_text(encoding="utf-8") == live_content
+                  rmtree_force(live_skill_dir)
+                  print("[E2E 2/9 PASS] Factory untouched, minsu-desk PASS, HEAD:CLAUDE.md OK, live skill link OK")
+
+                  # 3. Spawn winfb-desk (--link-strategy windows-fallback) + NTFS/Hardlink/Auto-Heal/Rollback/Conflict
+                  run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--no-cache",
+                          "--script",
+                          "scripts/provision_desk.py",
+                          "--slug",
+                          "winfb",
+                          "--link-strategy",
+                          "windows-fallback",
+                          "--owner",
+                          "이영희",
+                          "--role",
+                          "운영 · 고객지원",
+                          "--workflows",
+                          "일일 문의 분류, 회신 초안 작성",
+                          "--outputs",
+                          "일일 문의 분류 브리프",
+                          "--track-slug",
+                          "daily-triage",
+                          "--track-title",
+                          "일일 문의 분류 운영",
+                          "--track-summary",
+                          "일일 고객 문의 유형별 분류 및 표준 회신 가이드 트랙",
+                      ],
+                      cwd=factory_clone,
+                  )
+                  winfb_desk = maskit_dir / "winfb-desk"
+                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/check_desk.py"], cwd=winfb_desk)
+
+                  winfb_agents = winfb_desk / "AGENTS.md"
+                  winfb_claude = winfb_desk / "CLAUDE.md"
+                  winfb_agents_skills = winfb_desk / ".agents" / "skills"
+                  winfb_claude_skills = winfb_desk / ".claude" / "skills"
+
+                  if os.name == "nt":
+                      assert is_ntfs_junction(winfb_claude_skills), ".claude/skills must be NTFS Directory Junction"
+                      assert not winfb_claude_skills.is_symlink(), ".claude/skills must not be a symlink in fallback"
+                      assert os.path.samefile(winfb_claude_skills, winfb_agents_skills)
+                  else:
+                      assert winfb_claude_skills.is_symlink()
+                      assert os.path.samefile(winfb_claude_skills, winfb_agents_skills)
+
+                  assert not winfb_claude.is_symlink(), "CLAUDE.md must be a hardlink under windows-fallback"
+                  assert os.path.samefile(winfb_agents, winfb_claude), "CLAUDE.md must be hardlinked to AGENTS.md"
+
+                  # Atomic os.replace edit on CLAUDE.md -> sync_desk.py --heal-links propagates to AGENTS.md
+                  orig_agents = winfb_agents.read_text(encoding="utf-8")
+                  atomic_replace_text(winfb_claude, orig_agents + "\n<!-- atomic-claude-edit -->\n")
+                  assert not os.path.samefile(winfb_agents, winfb_claude), "os.replace should break hardlink"
+                  run(
+                      [UV_BIN, "run", "--no-cache", "--script", "scripts/sync_desk.py", "--heal-links"],
+                      cwd=winfb_desk,
+                  )
+                  assert "<!-- atomic-claude-edit -->" in winfb_agents.read_text(encoding="utf-8")
+                  assert os.path.samefile(winfb_agents, winfb_claude)
+
+                  # git reset --hard HEAD~1 rollback protection
+                  v2_text = winfb_agents.read_text(encoding="utf-8") + "\n<!-- v2-rollback-marker -->\n"
+                  winfb_agents.write_text(v2_text, encoding="utf-8", newline="\n")
+                  run([GIT_BIN, "add", "AGENTS.md"], cwd=winfb_desk)
+                  run([GIT_BIN, "commit", "-m", "docs: add v2 rollback marker"], cwd=winfb_desk)
+                  run([GIT_BIN, "reset", "--hard", "HEAD~1"], cwd=winfb_desk)
+
+                  (winfb_desk / "playground" / "hello.html").write_text(
+                      "<!doctype html><h1>Hello</h1>\n", encoding="utf-8", newline="\n"
+                  )
+                  run([GIT_BIN, "add", "playground/hello.html"], cwd=winfb_desk)
+                  run([GIT_BIN, "commit", "-m", "feat: add playground hello"], cwd=winfb_desk)
+
+                  agents_after_rb = winfb_agents.read_text(encoding="utf-8")
+                  claude_after_rb = winfb_claude.read_text(encoding="utf-8")
+                  assert "<!-- v2-rollback-marker -->" not in agents_after_rb, "v2 marker resurrected in AGENTS.md!"
+                  assert "<!-- v2-rollback-marker -->" not in claude_after_rb, "v2 marker resurrected in CLAUDE.md!"
+                  assert os.path.samefile(winfb_agents, winfb_claude), "samefile not restored after rollback"
+
+                  # Dual conflicting edits -> sync_desk.py --heal-links exits non-zero ([CONFLICT])
+                  atomic_replace_text(winfb_agents, agents_after_rb + "\n<!-- conflict-agents -->\n")
+                  atomic_replace_text(winfb_claude, agents_after_rb + "\n<!-- conflict-claude -->\n")
+                  conflict_proc = run(
+                      [UV_BIN, "run", "--no-cache", "--script", "scripts/sync_desk.py", "--heal-links"],
+                      cwd=winfb_desk,
+                      expect_ok=False,
+                  )
+                  assert conflict_proc.returncode != 0, "Dual conflict must fail non-zero"
+                  assert "[CONFLICT]" in (conflict_proc.stderr + conflict_proc.stdout), conflict_proc.stderr
+                  print("[E2E 3/9 PASS] windows-fallback NTFS/hardlink, atomic heal, rollback protection & conflict guard")
+
+                  # 4. PYTHONIOENCODING=cp949 + OneDrive warning
+                  env_cp949 = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
+                  env_cp949["PYTHONIOENCODING"] = "cp949"
+                  cp949_chk = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--no-cache",
+                          "--script",
+                          "scripts/check_desk.py",
+                          "--simulate-os",
+                          "windows",
+                          "--simulate-path",
+                          r"C:\Users\minsu\OneDrive\minsu-desk",
+                      ],
+                      cwd=minsu_desk,
+                      env=env_cp949,
+                  )
+                  assert "WARN" in cp949_chk.stdout and "onedrive" in cp949_chk.stdout.lower(), cp949_chk.stdout
+
+                  env_cp949_offline = dict(env_cp949)
+                  env_cp949_offline["UV_OFFLINE"] = "1"
+                  run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--no-cache",
+                          "--script",
+                          ".agents/skills/manage-okf-knowledge/scripts/validate_okf.py",
+                          "kb",
+                      ],
+                      cwd=minsu_desk,
+                      env=env_cp949_offline,
+                  )
+                  run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--no-cache",
+                          "--script",
+                          ".agents/skills/explore-okf-knowledge/scripts/search_okf.py",
+                          "kb",
+                          "--sitemap",
+                      ],
+                      cwd=minsu_desk,
+                      env=env_cp949_offline,
+                  )
+                  print("[E2E 4/9 PASS] PYTHONIOENCODING=cp949 & OneDrive warning")
+
+                  # 5. UV_OFFLINE=1 multiline YAML (>- , | , block lists, quoted comma inline list)
+                  multiline_doc = "\n".join(
+                      [
+                          "---",
+                          "type: Reference",
+                          "title: >-",
+                          "  Multiline Settlement",
+                          "  Verification Guide",
+                          "description: |",
+                          "  First line of reference summary.",
+                          "  Second line preserving line breaks.",
+                          "tags:",
+                          "  - finance",
+                          '  - "settlement, vat"',
+                          'keywords: [alpha, "beta, gamma", \'delta\']',
+                          'timestamp: "2026-12-14T00:00:00Z"',
+                          "---",
+                          "",
+                          "# Multiline Settlement Verification Guide",
+                          "",
+                          "Multiline YAML frontmatter offline verification document.",
+                          "",
+                      ]
+                  )
+                  (minsu_desk / "kb" / "references" / "multiline-guide.md").write_text(
+                      multiline_doc, encoding="utf-8", newline="\n"
+                  )
+                  ref_idx = minsu_desk / "kb" / "references" / "index.md"
+                  ref_idx.write_text(
+                      ref_idx.read_text(encoding="utf-8").rstrip("\n")
+                      + "\n\n- [Multiline Settlement Verification Guide](./multiline-guide.md) - Multiline YAML test doc.\n",
+                      encoding="utf-8",
+                      newline="\n",
+                  )
+                  log_path = minsu_desk / "kb" / "log.md"
+                  log_lines = log_path.read_text(encoding="utf-8").splitlines()
+                  inserted = False
+                  new_log_lines: list[str] = []
+                  for line in log_lines:
+                      new_log_lines.append(line)
+                      if not inserted and line.startswith("## "):
+                          new_log_lines.append("")
+                          new_log_lines.append(
+                              "- **Creation**: Added [Multiline Settlement Verification Guide](references/multiline-guide.md) for offline YAML verification."
+                          )
+                          inserted = True
+                  log_path.write_text("\n".join(new_log_lines).rstrip("\n") + "\n", encoding="utf-8", newline="\n")
+
+                  val_multi = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--no-cache",
+                          "--script",
+                          ".agents/skills/manage-okf-knowledge/scripts/validate_okf.py",
+                          "kb",
+                      ],
+                      cwd=minsu_desk,
+                      env=env_offline,
+                  )
+                  assert "0 error(s), 0 warning(s)" in val_multi.stdout, val_multi.stdout
+                  search_multi = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--no-cache",
+                          "--script",
+                          ".agents/skills/explore-okf-knowledge/scripts/search_okf.py",
+                          "kb",
+                          "--tag",
+                          "settlement, vat",
+                          "--json",
+                      ],
+                      cwd=minsu_desk,
+                      env=env_offline,
+                  )
+                  search_data = json.loads(search_multi.stdout)
+                  assert search_data["total_matches"] == 1, search_data
+                  assert "settlement, vat" in search_data["results"][0]["tags"], search_data
+                  run([GIT_BIN, "add", "kb"], cwd=minsu_desk)
+                  run([GIT_BIN, "commit", "-m", "docs(kb): add multiline YAML reference"], cwd=minsu_desk)
+                  print("[E2E 5/9 PASS] UV_OFFLINE=1 multiline YAML validate_okf & search_okf")
+
+                  # 6. .zip extraction simulation (factory copy without .git/)
+                  zip_root = e2e_root / "zip-sim"
+                  zip_factory = zip_root / "workshop-desk-template"
+                  shutil.copytree(factory_clone, zip_factory, ignore=shutil.ignore_patterns(".git"))
+                  assert not (zip_factory / ".git").exists()
+                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/check_desk.py", "--preflight"], cwd=zip_factory)
+                  run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--no-cache",
+                          "--script",
+                          "scripts/provision_desk.py",
+                          "--slug",
+                          "zip-user",
+                          "--owner",
+                          "이지은",
+                          "--role",
+                          "기획 · 전략 · PM",
+                          "--workflows",
+                          "공고 조건 비교",
+                          "--outputs",
+                          "핵심 조건 비교표",
+                          "--track-slug",
+                          "bid-review",
+                          "--track-title",
+                          "공고 조건 비교",
+                          "--track-summary",
+                          "주요 공고 핵심 조건 비교 및 검토 트랙",
+                      ],
+                      cwd=zip_factory,
+                  )
+                  zip_user_desk = zip_root / "zip-user-desk"
+                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/check_desk.py"], cwd=zip_user_desk)
+                  print("[E2E 6/9 PASS] .zip extraction (no .git) preflight -> provision -> check_desk")
+
+                  # 7. Windows MCP cmd /c npx auto-wrap
+                  dummy_brave_key = "BSA_dummy_key_for_e2e_test"
+                  env_file = zip_user_desk / ".env"
+                  env_text = env_file.read_text(encoding="utf-8")
+                  env_file.write_text(
+                      env_text.rstrip("\n") + f'\nBRAVE_API_KEY="{dummy_brave_key}"\n',
+                      encoding="utf-8",
+                      newline="\n",
+                  )
+                  run(
+                      [UV_BIN, "run", "--no-cache", "--script", "scripts/sync_desk.py", "--simulate-os", "windows"],
+                      cwd=zip_user_desk,
+                  )
+                  agy_mcp = json.loads((zip_user_desk / ".agents" / "mcp_config.json").read_text(encoding="utf-8"))
+                  claude_mcp = json.loads((zip_user_desk / ".mcp.json").read_text(encoding="utf-8"))
+                  codex_mcp = tomllib.loads((zip_user_desk / ".codex" / "config.toml").read_text(encoding="utf-8"))
+
+                  for label, entry in (
+                      (".agents/mcp_config.json", agy_mcp["mcpServers"]["brave-search"]),
+                      (".mcp.json", claude_mcp["mcpServers"]["brave-search"]),
+                      (".codex/config.toml", codex_mcp["mcp_servers"]["brave-search"]),
+                  ):
+                      assert entry["command"] == "cmd", f"{label}: expected cmd, got {entry}"
+                      assert entry["args"][:2] == ["/c", "npx"], f"{label}: expected ['/c', 'npx', ...], got {entry}"
+                  print("[E2E 7/9 PASS] Windows MCP cmd /c npx auto-wrap across all 3 agent configs")
+
+                  # 8. pre-commit blocking .env secret literal & Korean RRN
+                  leak_file = zip_user_desk / "playground" / "leak.txt"
+                  leak_file.write_text(f"token={dummy_brave_key}\n", encoding="utf-8", newline="\n")
+                  run([GIT_BIN, "add", "playground/leak.txt"], cwd=zip_user_desk)
+                  leak_commit = run(
+                      [GIT_BIN, "commit", "-m", "test: should block secret"],
+                      cwd=zip_user_desk,
+                      expect_ok=False,
+                  )
+                  assert leak_commit.returncode != 0, "pre-commit must block .env secret literal"
+                  run([GIT_BIN, "reset", "-q", "HEAD", "--", "playground/leak.txt"], cwd=zip_user_desk)
+                  leak_file.unlink()
+
+                  sample_rrn = "900101" + "-" + "1234567"
+                  rrn_file = zip_user_desk / "playground" / "rrn.txt"
+                  rrn_file.write_text(f"id={sample_rrn}\n", encoding="utf-8", newline="\n")
+                  run([GIT_BIN, "add", "playground/rrn.txt"], cwd=zip_user_desk)
+                  rrn_commit = run(
+                      [GIT_BIN, "commit", "-m", "test: should block RRN"],
+                      cwd=zip_user_desk,
+                      expect_ok=False,
+                  )
+                  assert rrn_commit.returncode != 0, "pre-commit must block Korean RRN"
+                  run([GIT_BIN, "reset", "-q", "HEAD", "--", "playground/rrn.txt"], cwd=zip_user_desk)
+                  rrn_file.unlink()
+                  print("[E2E 8/9 PASS] pre-commit blocks .env secret literal and Korean RRN")
+
+                  # 9. pre-push guard, ALLOW_TEMPLATE_RELEASE_PUSH=1 override, bare repo push & 2nd-PC clone
+                  remotes_dir = e2e_root / "remotes"
+                  remotes_dir.mkdir(parents=True, exist_ok=True)
+                  tmpl_bare = remotes_dir / "workshop-desk-template.git"
+                  priv_bare = remotes_dir / "minsu-private-desk.git"
+                  run([GIT_BIN, "init", "--bare", "-b", "main", str(tmpl_bare)], cwd=remotes_dir)
+                  run([GIT_BIN, "init", "--bare", "-b", "main", str(priv_bare)], cwd=remotes_dir)
+
+                  clean_push_env = {k: v for k, v in os.environ.items() if k != "ALLOW_TEMPLATE_RELEASE_PUSH"}
+                  run([GIT_BIN, "remote", "add", "upstream", tmpl_bare.as_posix()], cwd=minsu_desk)
+                  blocked_push = run(
+                      [GIT_BIN, "push", "upstream", "main"],
+                      cwd=minsu_desk,
+                      env=clean_push_env,
+                      expect_ok=False,
+                  )
+                  assert blocked_push.returncode != 0, "pre-push must block *workshop-desk-template*"
+                  assert "MaskitSec Push Guard" in (blocked_push.stderr + blocked_push.stdout), blocked_push.stderr
+                  run([GIT_BIN, "remote", "remove", "upstream"], cwd=minsu_desk)
+
+                  # Verify ALLOW_TEMPLATE_RELEASE_PUSH=1 override on factory_clone
+                  run([GIT_BIN, "remote", "set-url", "origin", tmpl_bare.as_posix()], cwd=factory_clone)
+                  factory_blocked = run(
+                      [GIT_BIN, "push", "origin", "HEAD:main"],
+                      cwd=factory_clone,
+                      env=clean_push_env,
+                      expect_ok=False,
+                  )
+                  assert factory_blocked.returncode != 0, "Factory push without override must be blocked"
+                  override_env = dict(clean_push_env)
+                  override_env["ALLOW_TEMPLATE_RELEASE_PUSH"] = "1"
+                  run([GIT_BIN, "push", "origin", "HEAD:main"], cwd=factory_clone, env=override_env)
+
+                  # Push minsu-desk to private bare repo & 2nd-PC clone
+                  run([GIT_BIN, "remote", "add", "origin", priv_bare.as_posix()], cwd=minsu_desk)
+                  run([GIT_BIN, "push", "-u", "origin", "main"], cwd=minsu_desk, env=clean_push_env)
+
+                  office_pc_parent = e2e_root / "office-pc"
+                  office_pc_parent.mkdir(parents=True, exist_ok=True)
+                  second_pc = office_pc_parent / "minsu-desk"
+                  run([GIT_BIN, "clone", "-b", "main", priv_bare.as_posix(), str(second_pc)], cwd=office_pc_parent)
+
+                  pre_init_claude = second_pc / "CLAUDE.md"
+                  assert not pre_init_claude.is_symlink(), "2nd-PC pre-init CLAUDE.md must be regular file"
+                  assert pre_init_claude.read_bytes() == b"@AGENTS.md\n", (
+                      f"Unexpected pre-init CLAUDE.md: {pre_init_claude.read_bytes()!r}"
+                  )
+                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/sync_desk.py", "--init"], cwd=second_pc)
+                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/check_desk.py"], cwd=second_pc)
+                  print("[E2E 9/9 PASS] pre-push guard, release override, bare repo push & 2nd-PC clone self-heal")
+              finally:
+                  rmtree_force(e2e_root)
+
+
+          if __name__ == "__main__":
+              main()
+              print("=== ALL 9 CROSS-OS E2E CHECKS PASSED ===")
+          PY

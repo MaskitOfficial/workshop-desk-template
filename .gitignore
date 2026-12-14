@@ -1,0 +1,35 @@
+# Secrets, local env & private keys (MaskitSec)
+.env
+.env.local
+.env.development
+.env.staging
+.env.production
+.env.test
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local synced Tri-Agent MCP & agent settings
+.agents/mcp_config.json
+.mcp.json
+.codex/config.toml
+!.codex/config.toml.example
+.claude/settings.local.json
+
+# Python / Node caches & environments
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+node_modules/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Raw sensitive inputs (Read-Only local buffer)
+imports/*
+!imports/.gitkeep

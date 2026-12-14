@@ -1,0 +1,17 @@
+# Optional OpenAI Codex CLI MCP configuration template (.codex/config.toml.example)
+# Servers referencing ${ENV_VAR} placeholders are rendered into untracked `.codex/config.toml`
+# only when the corresponding variable is non-empty in local `.env`.
+# Run: uv run --no-cache --script scripts/sync_desk.py
+
+[mcp_servers.notion]
+url = "https://mcp.notion.com/mcp"
+http_headers = { Authorization = "Bearer ${NOTION_MCP_TOKEN}" }
+
+[mcp_servers.slack]
+url = "https://mcp.slack.com/mcp"
+http_headers = { Authorization = "Bearer ${SLACK_MCP_TOKEN}" }
+
+[mcp_servers.brave-search]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-brave-search"]
+env = { BRAVE_API_KEY = "${BRAVE_API_KEY}" }
