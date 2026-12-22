@@ -19,8 +19,8 @@
    - `imports/` 원본(`CSV`, `XLSX`, `PDF` 등)은 직접 수정 · 덮어쓰기 · 삭제를 금지하며, 정제 결과는 `kb/`·`exports/`에 생성합니다.
 2. **Python 실행 단일화 (`uv`-Only)**:
    - 시스템 `python` · `python3` · `pip` 직접 호출을 금지하고 반드시 `uv` (`uv run --script ...`, `uv run python ...`, `uv run --with <pkg> python ...`)로만 실행합니다.
-3. **`MaskitSec` 시크릿 및 개인정보 보호**:
-   - `.env`, `.env.local`, `.env.production`, `*.pem`, `*.key` 등 비밀키 파일은 열람 · 출력 · 하드코딩을 금지합니다 (`.env.example` 빈칸 양식만 참조).
+3. **보안 이중 잠금 및 개인정보 보호 (Security & Privacy Guard)**:
+   - `.env`, `.env.local`, `.env.production`, `.dev.vars`, `*.pem`, `*.key` 등 비밀키 파일은 열람 · 출력 · 하드코딩을 금지합니다 (`.env.example` 빈칸 양식만 참조).
    - `개인정보보호법 제28조의8(국외 이전)` 회피를 위해 불필요한 개인정보 열 · 결합 재식별 위험 조합 감지 시 즉시 중단하고 사전 열 삭제(`Drop`)를 안내합니다.
 4. **사람 최종 승인 경계 (Human-in-the-Loop)**:
    - 읽기 · 분류 · 로컬 초안은 자율 수행하되, 원본 수정/삭제 · 외부 발송 · 실운영 DB 변경 · 과금 · 원격 `git push`는 반드시 사전 승인을 받습니다.

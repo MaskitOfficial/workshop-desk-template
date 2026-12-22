@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Cross-Platform Environment, Dual-Mode Tri-Agent Linking, MaskitSec & OKF Verifier (v1.1.0).
+"""Cross-Platform Environment, Dual-Mode Tri-Agent Linking, Security & OKF Verifier (v1.1.0).
 
 Full Mode Checks:
 1. 4-Core Runtimes (`git`, `uv`, `node`, `pnpm`) with OS-aware install hints.
@@ -14,9 +14,9 @@ Full Mode Checks:
    - Active Desk Mode (spawned `../<slug>-desk`): `.claude/skills` valid symlink or NTFS Junction -> `.agents/skills`,
      `CLAUDE.md` valid symlink or hardlink -> `AGENTS.md`, `.gitignore` ignores `.claude/skills` while tracking
      `.claude/settings.json`, `HEAD:CLAUDE.md == "@AGENTS.md\\n"`, zero `120000` in Git index, no `GEMINI.md` / `.agents/departments/`.
-4. `.claude/settings.json` Dual Lock (`Read(./.env)`, `Edit(./.env)` present; `Read(./.env.*)` absent).
+4. `.claude/settings.json` Credential Dual Lock (20-rule baseline enforced; `.env.*` wildcards and deprecated colon-syntax Bash rules rejected).
 5. Git Hooks (`pre-commit`, `pre-push`, `post-checkout`, `post-merge` templates LF-only; Factory installs 2, Active Desk installs 4).
-6. `MaskitSec` Security Scan (forbidden files, `.env` secret literals, API token patterns, Korean RRN).
+6. Security & Privacy Guard Scan (forbidden files, `.env` secret literals, API token patterns, Korean RRN).
 7. OKF v0.3 Validation (`validate.py kb --strict` via `uv run --script`).
 
 Preflight Mode (`--preflight`):
@@ -58,6 +58,7 @@ CLOUD_SYNC_MARKERS = [
 
 FORBIDDEN_FILE_RE = re.compile(
     r"(^|/)\.env($|\.(?!example$))"
+    r"|(^|/)\.dev\.vars$"
     r"|(^|/)\.agents/mcp_config\.json$"
     r"|(^|/)\.mcp\.json$"
     r"|(^|/)\.codex/config\.toml$"
@@ -65,6 +66,40 @@ FORBIDDEN_FILE_RE = re.compile(
     r"|\.(pem|key|p12|pfx)$",
     re.IGNORECASE,
 )
+
+REQUIRED_CLAUDE_DENY_RULES = (
+    "Read(./.env)",
+    "Edit(./.env)",
+    "Write(./.env)",
+    "Read(**/.env)",
+    "Edit(**/.env)",
+    "Write(**/.env)",
+    "Read(./.env.local)",
+    "Edit(./.env.local)",
+    "Read(**/.env.local)",
+    "Read(./.dev.vars)",
+    "Edit(./.dev.vars)",
+    "Read(**/.dev.vars)",
+    "Read(**/*.pem)",
+    "Read(**/*.key)",
+    "Read(**/*.p12)",
+    "Read(**/*.pfx)",
+    "Read(./.mcp.json)",
+    "Read(./.agents/mcp_config.json)",
+    "Read(./.codex/config.toml)",
+    "Bash(cat *.env*)",
+)
+
+FORBIDDEN_CLAUDE_WILDCARDS = (
+    "Read(./.env.*)",
+    "Edit(./.env.*)",
+    "Write(./.env.*)",
+    "Read(**/.env.*)",
+    "Edit(**/.env.*)",
+    "Write(**/.env.*)",
+)
+
+DEPRECATED_CLAUDE_RULE_RE = re.compile(r"^Bash\([^():]+:\*\.env\*\)$")
 
 BINARY_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp",
@@ -98,13 +133,13 @@ RUNTIME_HINTS = {
         "git": "brew install git (또는 xcode-select --install)",
         "uv": "brew install uv (또는 curl -LsSf https://astral.sh/uv/install.sh | sh)",
         "node": "brew install node",
-        "pnpm": "brew install pnpm (또는 corepack enable)",
+        "pnpm": "brew install pnpm (또는 curl -fsSL https://get.pnpm.io/install.sh | sh - / npm install -g pnpm)",
     },
     "posix": {
         "git": "패키지 관리자(apt/dnf/brew)로 git 설치",
         "uv": "curl -LsSf https://astral.sh/uv/install.sh | sh",
         "node": "Node.js LTS 설치 (https://nodejs.org/)",
-        "pnpm": "corepack enable && corepack prepare pnpm@latest --activate",
+        "pnpm": "curl -fsSL https://get.pnpm.io/install.sh | sh - (또는 npm install -g pnpm)",
     },
 }
 
@@ -551,14 +586,21 @@ def validate_claude_settings_data(raw_text: str) -> list[str]:
         return [".claude/settings.json must contain permissions.deny array."]
 
     deny = [str(item) for item in perms["deny"]]
-    if "Read(./.env)" not in deny:
-        issues.append(".claude/settings.json permissions.deny missing 'Read(./.env)'.")
-    if "Edit(./.env)" not in deny:
-        issues.append(".claude/settings.json permissions.deny missing 'Edit(./.env)'.")
-    if "Read(./.env.*)" in deny:
-        issues.append(".claude/settings.json must NOT contain 'Read(./.env.*)' (blocks .env.example).")
-    if "Edit(./.env.*)" in deny:
-        issues.append(".claude/settings.json must NOT contain 'Edit(./.env.*)' (blocks .env.example).")
+    deny_set = set(deny)
+    for req in REQUIRED_CLAUDE_DENY_RULES:
+        if req not in deny_set:
+            issues.append(f".claude/settings.json permissions.deny missing '{req}'.")
+    for bad in FORBIDDEN_CLAUDE_WILDCARDS:
+        if bad in deny_set:
+            issues.append(f".claude/settings.json must NOT contain wildcard '{bad}' (blocks .env.example).")
+    for item in deny:
+        if item not in FORBIDDEN_CLAUDE_WILDCARDS and ".env.*" in item:
+            issues.append(f".claude/settings.json must NOT contain '.env.*' wildcard '{item}' (blocks .env.example).")
+        if DEPRECATED_CLAUDE_RULE_RE.match(item):
+            issues.append(
+                f".claude/settings.json contains deprecated colon-syntax Bash rule '{item}' "
+                "(use space syntax 'Bash(cat *.env*)')."
+            )
     return issues
 
 
@@ -720,7 +762,7 @@ def scan_text_for_secrets(
     return findings
 
 
-def check_maskitsec_full(desk_root: Path) -> dict[str, Any]:
+def check_security_full(desk_root: Path) -> dict[str, Any]:
     issues: list[str] = []
     has_git = (desk_root / ".git").exists()
 
@@ -740,14 +782,21 @@ def check_maskitsec_full(desk_root: Path) -> dict[str, Any]:
             ".env",
             ".env.local",
             ".env.production",
+            ".dev.vars",
             "test.pem",
             "test.key",
+            "test.p12",
+            "test.pfx",
             ".agents/mcp_config.json",
             ".mcp.json",
             ".codex/config.toml",
+            ".claude/settings.local.json",
         ):
             if not is_git_ignored(desk_root, probe):
                 issues.append(f".gitignore does not ignore forbidden path: {probe}")
+        rc_ex, _, _ = run_cmd(["git", "check-ignore", "-q", "--no-index", "--", ".env.example"], cwd=desk_root)
+        if rc_ex == 0:
+            issues.append(".gitignore must NOT ignore .env.example (requires '!.env.example').")
 
     env_secrets = parse_env_secrets(desk_root / ".env")
     example_secrets = parse_env_secrets(desk_root / ".env.example")
@@ -1159,8 +1208,8 @@ def print_full_report(report: dict[str, Any]) -> None:
     for issue in hk["issues"]:
         print(f"    - [FAIL] {issue}")
 
-    sec = report["maskitsec"]
-    print(f"[6] MaskitSec Security Scan    : {sec['status']} (scanned {sec['scanned_text_files']} text files)")
+    sec = report["security_scan"]
+    print(f"[6] Security & Privacy Guard   : {sec['status']} (scanned {sec['scanned_text_files']} text files)")
     for issue in sec["issues"]:
         print(f"    - [FAIL] {issue}")
 
@@ -1244,7 +1293,7 @@ def main() -> int:
     tri_r = check_tri_agent_linking(desk_root)
     settings_r = check_claude_settings(desk_root)
     hooks_r = check_git_hooks(desk_root, effective_os)
-    sec_r = check_maskitsec_full(desk_root)
+    sec_r = check_security_full(desk_root)
     okf_r = check_okf_bundle(desk_root)
 
     failing = [
@@ -1255,7 +1304,7 @@ def main() -> int:
             ("tri_agent_parity", tri_r),
             ("claude_settings", settings_r),
             ("git_hooks", hooks_r),
-            ("maskitsec", sec_r),
+            ("security_scan", sec_r),
             ("okf_bundle", okf_r),
         )
         if section["status"] == "FAIL"
@@ -1272,7 +1321,7 @@ def main() -> int:
         "tri_agent_parity": tri_r,
         "claude_settings": settings_r,
         "git_hooks": hooks_r,
-        "maskitsec": sec_r,
+        "security_scan": sec_r,
         "okf_bundle": okf_r,
     }
 

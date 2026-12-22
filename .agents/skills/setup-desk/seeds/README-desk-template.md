@@ -25,7 +25,7 @@
 | **01** | **작업장 규칙서 (Instructions)** | `AGENTS.md` ↔ `CLAUDE.md` | 내 업무 기준, 검증 규칙, 금지선, 역질문 원칙을 고정 (`CLAUDE.md`는 OS 네이티브 링크로 실시간 결합) |
 | **02** | **재사용 업무 매뉴얼 (Skills)** | `.agents/skills/` ↔ `.claude/skills` | 검증된 반복 절차를 모듈화한 표준 스킬 (OS 네이티브 라이브 링크로 3대 에이전트 즉시 공유) |
 | **03** | **구조화된 내 업무 지식함 (Knowledge)** | `kb/` (`OKF v0.3`) & `archive/` | 출처 · 신뢰도 · 색인(`index.md`) · 변경 이력(`log.md`)이 `validate.py kb --strict` 검증과 함께 누적되는 장기 기억 및 Layer 2 외부 아카이브(`archive/{runs,logs}/`) |
-| **04** | **도구 연결과 세이브포인트 (Tools & Safety)** | `playground/`, `imports/`, `exports/`, `archive/`, `scripts/`, `.claude/settings.json` | 단일 웹 도구 실험, Read-Only 원본 보관, 리포트 출고, 실행 명세 아카이브, `MaskitSec` 보안 이중 잠금 및 Git 1초 복구 안전망 |
+| **04** | **도구 연결과 세이브포인트 (Tools & Safety)** | `playground/`, `imports/`, `exports/`, `archive/`, `scripts/`, `.claude/settings.json` | 단일 웹 도구 실험, Read-Only 원본 보관, 리포트 출고, 실행 명세 아카이브, 보안 이중 잠금(Credential Dual Lock) 및 Git 1초 복구 안전망 |
 
 ---
 

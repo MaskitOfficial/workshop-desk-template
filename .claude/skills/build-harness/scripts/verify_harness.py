@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = []
+# dependencies = ["pyyaml==6.0.5"]
 # ///
 """Cross-OS Tri-Agent Sub-Workspace Harness Diagnoser, Wirer & Verifier.
 
-Pure Python 3.11+ stdlib, zero outbound network (offline-safe, zero-bias).
+PEP 723 Python 3.11+ script (pyyaml==6.0.5 SHA-256 lockfile), zero outbound data exfiltration (local-only, zero-bias).
 
 Modes:
   --diagnose <dir>  100% read-only inspection (0-byte mutation asserted).
@@ -29,8 +29,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-HANGUL_RE = re.compile(r"[\uac00-\ud7a3]")
+NON_ENGLISH_CJK_RE = re.compile(
+    r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3]"
+)
 HARDCODED_HOME_RE = re.compile(
     r"(?:/Users/[^/\s\"']+|/home/[^/\s\"']+|[A-Za-z]:\\Users\\[^\\\s\"']+)(?:/|\\)\.claude\b"
 )
@@ -82,10 +86,12 @@ REQUIRED_CLAUDE_DENY_RULES = (
     "Read(**/.dev.vars)",
     "Read(**/*.pem)",
     "Read(**/*.key)",
+    "Read(**/*.p12)",
+    "Read(**/*.pfx)",
     "Read(./.mcp.json)",
     "Read(./.agents/mcp_config.json)",
     "Read(./.codex/config.toml)",
-    "Bash(cat:*.env*)",
+    "Bash(cat *.env*)",
 )
 
 FORBIDDEN_CLAUDE_WILDCARDS = (
@@ -96,6 +102,8 @@ FORBIDDEN_CLAUDE_WILDCARDS = (
     "Edit(**/.env.*)",
     "Write(**/.env.*)",
 )
+
+DEPRECATED_CLAUDE_RULE_RE = re.compile(r"^Bash\([^():]+:\*\.env\*\)$")
 
 REQUIRED_GITIGNORE_LINES = (
     ".env",
@@ -328,29 +336,27 @@ def detect_path_traps(target: Path, desk_root: Path | None) -> list[str]:
     return traps
 
 
-def parse_skill_frontmatter(path: Path) -> tuple[bool, dict[str, str]]:
+def parse_skill_frontmatter(path: Path) -> tuple[bool, dict[str, Any]]:
     text = path.read_text(encoding="utf-8-sig", errors="replace").replace("\r\n", "\n")
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
+    m = re.match(r"^---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)", text, re.DOTALL)
+    if not m:
         return False, {}
-    meta: dict[str, str] = {}
-    current_key: str | None = None
-    for line in lines[1:]:
-        if line.strip() == "---":
-            return True, meta
-        if ":" in line and not line.startswith((" ", "\t", "-")):
-            k, v = line.split(":", 1)
-            k = k.strip()
-            v = v.strip().strip('"').strip("'")
-            if v in {">", ">-", "|", "|-", ">+", "|+"}:
-                meta[k] = ""
-                current_key = k
-            else:
-                meta[k] = v
-                current_key = None
-        elif current_key and line.startswith((" ", "\t")):
-            meta[current_key] = (meta[current_key] + " " + line.strip()).strip()
-    return False, {}
+    try:
+        loaded = yaml.safe_load(m.group(1))
+    except yaml.YAMLError:
+        return False, {}
+    if not isinstance(loaded, dict):
+        return False, {}
+    return True, {str(k): v for k, v in loaded.items() if isinstance(k, str)}
+
+
+def resolve_effective_hooks_dir(target: Path, hooks_path: str) -> tuple[Path, bool]:
+    hp = Path(hooks_path)
+    raw_dir = hp if hp.is_absolute() else (target / hp)
+    norm = hooks_path.replace("\\", "/").rstrip("/")
+    if norm == ".husky/_" or norm.endswith("/.husky/_"):
+        return raw_dir.parent, True
+    return raw_dir, False
 
 
 def validate_claude_settings(settings_path: Path) -> list[str]:
@@ -365,13 +371,19 @@ def validate_claude_settings(settings_path: Path) -> list[str]:
     deny = perms.get("deny") if isinstance(perms, dict) else None
     if not isinstance(deny, list):
         return [".claude/settings.json must contain permissions.deny array."]
-    deny_set = {str(x) for x in deny}
+    deny_list = [str(x) for x in deny]
+    deny_set = set(deny_list)
     for req in REQUIRED_CLAUDE_DENY_RULES:
         if req not in deny_set:
             issues.append(f".claude/settings.json permissions.deny missing '{req}'.")
     for bad in FORBIDDEN_CLAUDE_WILDCARDS:
         if bad in deny_set:
             issues.append(f".claude/settings.json must NOT contain wildcard '{bad}' (blocks .env.example).")
+    for item in deny_list:
+        if DEPRECATED_CLAUDE_RULE_RE.match(item):
+            issues.append(
+                f".claude/settings.json contains deprecated colon-syntax Bash rule '{item}' (use space syntax 'Bash(cat *.env*)')."
+            )
     return issues
 
 
@@ -435,13 +447,18 @@ def build_pre_commit_hook() -> str:
         "#!/bin/sh\n"
         "# Managed by build-harness (pure POSIX sh)\n"
         "set -eu\n\n"
-        "staged_files=$(git diff --cached --name-only --diff-filter=ACMR)\n"
+        "if git -c core.quotepath=false diff --cached --raw --diff-filter=ACMR | LC_ALL=C grep -Eq '^:[0-7]{6} 120000 '; then\n"
+        '  echo "[Harness Pre-Commit] Blocked: staged Git symlink (mode 120000) is prohibited." >&2\n'
+        "  exit 1\n"
+        "fi\n\n"
+        "staged_files=$(git -c core.quotepath=false diff --cached --name-only --diff-filter=ACMR)\n"
         'if [ -z "$staged_files" ]; then\n'
         "  exit 0\n"
         "fi\n\n"
         "blocked=0\n"
         'OLD_IFS="$IFS"\n'
         "IFS='\n'\n"
+        "set -f\n"
         "for f in $staged_files; do\n"
         '  case "$f" in\n'
         "    .env|*/.env|.env.example|*/.env.example)\n"
@@ -453,24 +470,25 @@ def build_pre_commit_hook() -> str:
         "          ;;\n"
         "      esac\n"
         "      ;;\n"
-        "    .env.*|*/.env.*|.dev.vars|*/.dev.vars|*.pem|*.key|*.p12|*.pfx|.mcp.json|*/.mcp.json|.agents/mcp_config.json|*/.agents/mcp_config.json|.codex/config.toml|*/.codex/config.toml|.claude/settings.local.json|*/.claude/settings.local.json)\n"
-        '      echo "[Harness Pre-Commit] Blocked secret/local-config file: $f" >&2\n'
+        "    .env.*|*/.env.*|.dev.vars|*/.dev.vars|*.pem|*.key|*.p12|*.pfx|.mcp.json|*/.mcp.json|.agents/mcp_config.json|*/.agents/mcp_config.json|.codex/config.toml|*/.codex/config.toml|.claude/settings.local.json|*/.claude/settings.local.json|.claude/skills|.claude/skills/*|*/.claude/skills|*/.claude/skills/*)\n"
+        '      echo "[Harness Pre-Commit] Blocked secret/local-config/skills file: $f" >&2\n'
         "      blocked=1\n"
         "      ;;\n"
         "  esac\n"
         "done\n"
+        "set +f\n"
         'IFS="$OLD_IFS"\n\n'
         'if [ "$blocked" -ne 0 ]; then\n'
         "  exit 1\n"
         "fi\n\n"
-        'added_lines=$(git diff --cached -U0 -- . | LC_ALL=C grep -E "^\\+[^+]" || true)\n'
+        'added_lines=$(git -c core.quotepath=false diff --cached -U0 -- . | LC_ALL=C grep -E "^\\+" | LC_ALL=C grep -v -E "^\\+\\+\\+( |$)" || true)\n'
         'if [ -z "$added_lines" ]; then\n'
         "  exit 0\n"
         "fi\n\n"
         'BEGIN_MARK="-----BEGIN"\n'
         'END_MARK="PRIVATE KEY-----"\n'
         'PEM_PAT="${BEGIN_MARK} [A-Z0-9 ]*${END_MARK}"\n'
-        'TOKEN_PAT="(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xoxb-[A-Za-z0-9-]{8,}|xoxp-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16})"\n'
+        'TOKEN_PAT="(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xoxb-[A-Za-z0-9-]{8,}|xoxp-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{35}([^A-Za-z0-9_-]|$)|AKIA[0-9A-Z]{16}([^A-Za-z0-9_-]|$))"\n'
         'RRN_PAT="(^|[^0-9A-Za-z-])[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])-[1-8][0-9]{6}([^0-9A-Za-z]|$)"\n\n'
         'if printf "%s\\n" "$added_lines" | LC_ALL=C grep -Eq "$TOKEN_PAT"; then\n'
         '  echo "[Harness Pre-Commit] Blocked: potential API token detected in staged diff." >&2\n'
@@ -560,7 +578,11 @@ def merge_claude_settings(settings_path: Path) -> bool:
     deny = perms.get("deny")
     if not isinstance(deny, list):
         deny = []
-    cleaned = [str(item) for item in deny if str(item) not in FORBIDDEN_CLAUDE_WILDCARDS]
+    cleaned = [
+        str(item)
+        for item in deny
+        if str(item) not in FORBIDDEN_CLAUDE_WILDCARDS and not DEPRECATED_CLAUDE_RULE_RE.match(str(item))
+    ]
     for rule in REQUIRED_CLAUDE_DENY_RULES:
         if rule not in cleaned:
             cleaned.append(rule)
@@ -603,8 +625,37 @@ def run_diagnose(target: Path, desk_root: Path | None) -> dict[str, Any]:
                 "githooks": sorted(p.name for p in (target / ".githooks").iterdir() if p.is_file())
                 if (target / ".githooks").is_dir()
                 else [],
+                "core_hooks_path": "",
+                "has_husky": (target / ".husky").is_dir(),
+                "has_lefthook": any((target / f).is_file() for f in ("lefthook.yml", ".lefthook.yml", "lefthook.yaml")),
+                "has_pre_commit_config": (target / ".pre-commit-config.yaml").is_file(),
+                "custom_githooks": [],
             }
         )
+
+        if inventory["has_git"]:
+            rc_hp, out_hp, _ = run_git(["config", "--get", "core.hooksPath"], target)
+            cur_hp = out_hp.decode("utf-8", errors="replace").strip() if rc_hp == 0 else ""
+            inventory["core_hooks_path"] = cur_hp
+            if cur_hp and cur_hp != ".githooks":
+                eff_dir, is_husky_v9 = resolve_effective_hooks_dir(target, cur_hp)
+                eff_hint = eff_dir.relative_to(target).as_posix() if eff_dir.is_relative_to(target) else str(eff_dir)
+                v9_note = f" (Husky v9 -> effective hooks dir: {eff_hint})" if is_husky_v9 else ""
+                gaps.append(
+                    f"Existing foreign git core.hooksPath={cur_hp!r}{v9_note} detected (--wire preserves it by default; chain .githooks/pre-commit or pass --force-hooks)."
+                )
+        if (target / ".githooks").is_dir():
+            custom_hk = []
+            for hk in sorted((target / ".githooks").iterdir()):
+                if hk.is_file():
+                    hk_txt = hk.read_text(encoding="utf-8", errors="replace")
+                    if "# Managed by build-harness" not in hk_txt:
+                        custom_hk.append(hk.name)
+            inventory["custom_githooks"] = custom_hk
+            if custom_hk:
+                gaps.append(
+                    f"Custom (non-build-harness) .githooks file(s) detected: {', '.join(custom_hk)} (will be backed up to .git/harness-backup/hooks/ on --wire)."
+                )
 
         if not agents_md.is_file():
             gaps.append("Missing canonical AGENTS.md (Codex and Antigravity entrypoint).")
@@ -677,6 +728,7 @@ def run_wire(
     allowed_remotes: list[str],
     no_git_init: bool,
     retire_claude_agents: bool,
+    force_hooks: bool = False,
 ) -> dict[str, Any]:
     if push_policy == "private-allowlist" and not [p for p in allowed_remotes if p.strip()]:
         raise SystemExit("ERROR: --push-policy private-allowlist requires at least one --allow-remote <pattern>.")
@@ -684,6 +736,7 @@ def run_wire(
     target.mkdir(parents=True, exist_ok=True)
     actions: list[str] = []
     backups: list[str] = []
+    warnings: list[str] = []
 
     if not no_git_init and not (target / ".git").is_dir() and shutil.which("git"):
         rc, _, _ = run_git(["init"], target)
@@ -824,20 +877,61 @@ def run_wire(
         for f in agents_skills.rglob(ext):
             normalize_file_lf(f)
 
-    # 5. Pure-POSIX #!/bin/sh Git hooks (.githooks/)
+    # 5. Pure-POSIX #!/bin/sh Git hooks (.githooks/) with Option 6C Brownfield safety
     if has_git:
         hooks_dir = target / ".githooks"
+
+        def _backup_custom_hook(name: str) -> None:
+            existing = hooks_dir / name
+            if existing.is_file():
+                txt = existing.read_text(encoding="utf-8", errors="replace")
+                if "# Managed by build-harness" not in txt:
+                    bak = b_root / "hooks" / f"{name}.bak"
+                    if not bak.exists():
+                        bak.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(existing, bak)
+                        rel_bak = bak.relative_to(target).as_posix()
+                        backups.append(rel_bak)
+                        actions.append(f"Backed up custom .githooks/{name} -> {rel_bak}.")
+
+        _backup_custom_hook("pre-commit")
         write_lf_text(hooks_dir / "pre-commit", build_pre_commit_hook(), executable=True)
-        actions.append("Installed pure-POSIX .githooks/pre-commit (secret/token/RRN guard).")
+        actions.append("Installed pure-POSIX .githooks/pre-commit (symlink/secret/token/RRN guard).")
         if push_policy in {"local-only", "private-allowlist"}:
+            _backup_custom_hook("pre-push")
             write_lf_text(
                 hooks_dir / "pre-push",
                 build_pre_push_hook(push_policy, allowed_remotes),
                 executable=True,
             )
             actions.append(f"Installed pure-POSIX .githooks/pre-push (policy: {push_policy}).")
-        run_git(["config", "core.hooksPath", ".githooks"], target)
-        actions.append("Configured git core.hooksPath = .githooks.")
+
+        rc_hp, out_hp, _ = run_git(["config", "--get", "core.hooksPath"], target)
+        cur_hp = out_hp.decode("utf-8", errors="replace").strip() if rc_hp == 0 else ""
+        if cur_hp and cur_hp != ".githooks":
+            eff_dir, is_husky_v9 = resolve_effective_hooks_dir(target, cur_hp)
+            eff_rel = eff_dir.relative_to(target).as_posix() if eff_dir.is_relative_to(target) else str(eff_dir)
+            if not force_hooks:
+                chain_hint = f"add '.githooks/pre-commit' to {eff_rel}/pre-commit"
+                if push_policy in {"local-only", "private-allowlist"}:
+                    chain_hint += f" and '.githooks/pre-push \"$@\"' to {eff_rel}/pre-push"
+                v9_label = " (Husky v9 resolved)" if is_husky_v9 else ""
+                warnings.append(
+                    f"Preserved existing foreign core.hooksPath={cur_hp!r}{v9_label}: {chain_hint}, or rerun --wire --force-hooks to switch."
+                )
+                actions.append(f"Preserved foreign git core.hooksPath = {cur_hp!r} (no silent overwrite).")
+            else:
+                prev_file = b_root / "hooks" / "previous-hooks-path.txt"
+                if not prev_file.exists():
+                    write_lf_text(prev_file, cur_hp + "\n")
+                    rel_prev = prev_file.relative_to(target).as_posix()
+                    backups.append(rel_prev)
+                    actions.append(f"Backed up previous core.hooksPath ({cur_hp!r}) -> {rel_prev}.")
+                run_git(["config", "core.hooksPath", ".githooks"], target)
+                actions.append("Configured git core.hooksPath = .githooks (--force-hooks).")
+        else:
+            run_git(["config", "core.hooksPath", ".githooks"], target)
+            actions.append("Configured git core.hooksPath = .githooks.")
 
     return {
         "mode": "wire",
@@ -845,6 +939,7 @@ def run_wire(
         "push_policy": push_policy,
         "actions": actions,
         "backups": backups,
+        "warnings": warnings,
     }
 
 
@@ -931,12 +1026,16 @@ def run_verify(target: Path) -> dict[str, Any]:
             if b"\r\n" in sm.read_bytes():
                 sk_issues.append(f"CRLF detected in .agents/skills/{sd.name}/SKILL.md")
             ok, meta = parse_skill_frontmatter(sm)
-            if not ok or not meta.get("name") or not meta.get("description"):
-                sk_issues.append(f"Incomplete YAML frontmatter (name/description): .agents/skills/{sd.name}/SKILL.md")
-            elif meta["name"] != sd.name or not SKILL_NAME_RE.fullmatch(meta["name"]) or len(meta["name"]) > 64:
-                sk_issues.append(f"SKILL.md name ({meta['name']!r}) must match kebab-case folder name ({sd.name!r}).")
-            elif HANGUL_RE.search(meta["description"]):
-                sk_issues.append(f"SKILL.md frontmatter description must be English/ASCII: .agents/skills/{sd.name}/SKILL.md")
+            name_val = meta.get("name")
+            desc_val = meta.get("description")
+            if not ok or not isinstance(name_val, str) or not name_val.strip() or not isinstance(desc_val, str) or not desc_val.strip():
+                sk_issues.append(f"Incomplete or invalid YAML frontmatter (string name/description required): .agents/skills/{sd.name}/SKILL.md")
+            elif name_val != sd.name or not SKILL_NAME_RE.fullmatch(name_val) or len(name_val) > 64:
+                sk_issues.append(f"SKILL.md name ({name_val!r}) must match kebab-case folder name ({sd.name!r}).")
+            elif NON_ENGLISH_CJK_RE.search(desc_val):
+                sk_issues.append(
+                    f"SKILL.md frontmatter description must be written in English (no Hangul/CJK characters): .agents/skills/{sd.name}/SKILL.md"
+                )
 
     if claude_agents.is_dir():
         legacy = sorted(claude_agents.glob("*.md"))
@@ -990,8 +1089,26 @@ def run_verify(target: Path) -> dict[str, Any]:
         if githooks_dir.is_dir():
             rc, out, _ = run_git(["config", "--get", "core.hooksPath"], target)
             hooks_path = out.decode("utf-8", errors="replace").strip() if rc == 0 else ""
-            if hooks_path != ".githooks":
-                sec_issues.append(f"git core.hooksPath must be '.githooks' (found: {hooks_path!r}).")
+            if hooks_path == ".githooks":
+                pass
+            elif hooks_path:
+                eff_dir, _ = resolve_effective_hooks_dir(target, hooks_path)
+                eff_rel = eff_dir.relative_to(target).as_posix() if eff_dir.is_relative_to(target) else str(eff_dir)
+                eff_pc = eff_dir / "pre-commit"
+                if not eff_pc.is_file() or ".githooks/pre-commit" not in eff_pc.read_text(encoding="utf-8", errors="replace"):
+                    sec_issues.append(
+                        f"Foreign core.hooksPath={hooks_path!r} active without chaining: invoke '.githooks/pre-commit' in {eff_rel}/pre-commit (or rerun --wire --force-hooks)."
+                    )
+                if (githooks_dir / "pre-push").is_file():
+                    eff_pp = eff_dir / "pre-push"
+                    if not eff_pp.is_file() or ".githooks/pre-push" not in eff_pp.read_text(encoding="utf-8", errors="replace"):
+                        sec_issues.append(
+                            f"Foreign core.hooksPath={hooks_path!r} active without push guard chaining: invoke '.githooks/pre-push \"$@\"' in {eff_rel}/pre-push (or rerun --wire --force-hooks)."
+                        )
+            else:
+                sec_issues.append(
+                    "git core.hooksPath is unset (run 'git config core.hooksPath .githooks' after fresh clone)."
+                )
             pre_commit = githooks_dir / "pre-commit"
             if not pre_commit.is_file():
                 sec_issues.append("Missing .githooks/pre-commit hook.")
@@ -1046,6 +1163,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Backup and remove vendor-locked .claude/agents/*.md files during --wire.",
     )
+    parser.add_argument(
+        "--force-hooks",
+        action="store_true",
+        help="Override an existing foreign git core.hooksPath (backing up previous value) during --wire.",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     args = parser.parse_args(argv)
     chosen = args.target_opt or args.target_pos
@@ -1097,6 +1219,7 @@ def main(argv: list[str] | None = None) -> int:
             allowed_remotes=args.allow_remote,
             no_git_init=args.no_git_init,
             retire_claude_agents=args.retire_claude_agents,
+            force_hooks=args.force_hooks,
         )
         if args.json:
             print(json.dumps(res, indent=2, ensure_ascii=False))
@@ -1104,6 +1227,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"=== HARNESS WIRED: {res['target']} ===")
             for act in res["actions"]:
                 print(f"  - {act}")
+            if res["warnings"]:
+                print("WARNINGS:")
+                for w in res["warnings"]:
+                    print(f"  - {w}")
             if res["backups"]:
                 print("BACKUPS:")
                 for b in res["backups"]:

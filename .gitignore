@@ -1,10 +1,8 @@
-# Secrets, local env & private keys (MaskitSec)
+# Secrets, local env & private keys (Credential Dual Lock)
 .env
-.env.local
-.env.development
-.env.staging
-.env.production
-.env.test
+.env.*
+!.env.example
+.dev.vars
 *.pem
 *.key
 *.p12

@@ -37,7 +37,7 @@ Use this skill inside a Personal Agentic Desk (`*-desk`, `HQ: What & Why`) to es
 1. **Keep Desk-Internal Work Inside the Desk**:
    - Do NOT spawn a sibling sub-workspace for single-file `playground/` tools, routine Desk-internal document analysis, OKF `kb/` curation, or lightweight Desk-internal role helpers (`role-*`).
 2. **Run Read-Only Diagnosis (`0-byte` mutation asserted)**:
-   - *(Runtime)* Run `verify_harness.py` via `uv run --script` (Python 3.11+ stdlib, zero outbound data transmission).
+   - *(Runtime)* Run `verify_harness.py` via `uv run --script` (PEP 723 `pyyaml==6.0.5` SHA-256 lockfile, zero outbound data exfiltration).
    - *(Codex Sandbox Note)* When running inside OpenAI Codex CLI's default `workspace-write` sandbox from an active Desk, writing to a sibling directory (`../<slug>`) requires launching Codex with `codex --add-dir ..` or approving parent-directory write escalation.
    ```bash
    uv run --script .agents/skills/build-harness/scripts/verify_harness.py \
@@ -60,7 +60,7 @@ Carry out the strategy agreed in Step 1:
 - Run official scaffolding/package/skill CLIs or delegate an external pack's `/setup-...` workflow inside the sub-workspace.
 - Author or refine `AGENTS.md`, any project-specific `.agents/skills/<skill-name>/SKILL.md`, and the project's native verification commands.
 - **Language Boundary**:
-  - Keep every `.agents/skills/*/SKILL.md` YAML frontmatter (`name`, `description`) in concise English/ASCII for reliable Tri-Agent routing.
+  - Keep every `.agents/skills/*/SKILL.md` YAML frontmatter (`name`, `description`) in concise English (no Hangul/CJK characters; standard English punctuation such as em-dashes and quotes is allowed) for reliable Tri-Agent routing.
   - Write `AGENTS.md` and skill bodies in the language that best fits the workspace (English default for software/engineering repos; owner's working language or English as agreed for domain pipelines).
 
 ---
@@ -68,7 +68,7 @@ Carry out the strategy agreed in Step 1:
 ## Step 3 — Wire Physical Compatibility & Pass the Hard Gate
 
 1. **Wire Cross-Agent × Cross-OS Plumbing (Content-Preserving)**:
-   - Promotes `CLAUDE.md`/`GEMINI.md` into `AGENTS.md` if needed (backing up conflicting files losslessly under `.git/harness-backup/`), writes tracked regular 11-byte `CLAUDE.md` (`@AGENTS.md\n`), merges `.claude/skills` into `.agents/skills` and links `.claude/skills` via OS-native symlink or Windows NTFS Junction, configures `.gitattributes` (`LF`), `.gitignore`, `.claude/settings.json` (Credential Dual Lock), and pure-POSIX `#!/bin/sh` Git hooks under `.githooks/` (`core.hooksPath = .githooks`).
+   - Promotes `CLAUDE.md`/`GEMINI.md` into `AGENTS.md` if needed (backing up conflicting files losslessly under `.git/harness-backup/`), writes tracked regular 11-byte `CLAUDE.md` (`@AGENTS.md\n`), merges `.claude/skills` into `.agents/skills` and links `.claude/skills` via OS-native symlink or Windows NTFS Junction, configures `.gitattributes` (`LF`), `.gitignore`, `.claude/settings.json` (20-rule Credential Dual Lock), and pure-POSIX `#!/bin/sh` Git hooks under `.githooks/`. If a Brownfield repo already sets a foreign `core.hooksPath` (such as Husky v9 `.husky/_`), `--wire` preserves it by default and prints chaining guidance for the effective hook directory (e.g., `.husky/pre-commit`); pass `--force-hooks` only when intentionally switching `core.hooksPath` to `.githooks` (backs up the previous value to `.git/harness-backup/hooks/previous-hooks-path.txt`).
    ```bash
    # Local-only push guard
    uv run --script .agents/skills/build-harness/scripts/verify_harness.py \
@@ -102,3 +102,8 @@ Carry out the strategy agreed in Step 1:
      - **macOS / Linux**: `cd "../<slug>" && claude` (or `codex` / `agy`)
      - **Windows PowerShell**: `cd "..\<slug>"; claude` (or `codex` / `agy`)
      - **IDE / Desktop App**: `File -> Open Folder` on `../<slug>`
+   - **2nd-PC Fresh `git clone` Recovery (Git Hooks + Claude Code Skills)**:
+     - Because `.git/config` (`core.hooksPath`) and `.claude/skills` are not transferred by `git clone`, include this 1-line recovery note for fresh clones on another machine (Husky repos restore hooks via `pnpm install`):
+       - **macOS / Linux**: `git config core.hooksPath .githooks && mkdir -p .claude && ln -sfn ../.agents/skills .claude/skills`
+       - **Windows PowerShell**: `git config core.hooksPath .githooks; New-Item -ItemType Directory -Force .claude | Out-Null; cmd /c mklink /J .claude\skills .agents\skills`
+       - *(Or from a host Desk)*: `uv run --script <desk-path>/.agents/skills/build-harness/scripts/verify_harness.py --wire . --push-policy none`

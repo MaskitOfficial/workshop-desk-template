@@ -29,7 +29,7 @@ This specification defines the 4 physical invariants wired and deterministically
 - **Skill Manifest Contract**:
   - Every subdirectory `<skill-name>` under `.agents/skills/` MUST contain a regular LF `SKILL.md` with YAML frontmatter where:
     - `name` equals `<skill-name>` and matches `^[a-z0-9]+(?:-[a-z0-9]+)*$` (`<= 64` chars).
-    - `description` is non-empty and written in concise English/ASCII (no Hangul/non-ASCII routing pollution).
+    - `description` is non-empty and written in concise English (no Hangul/CJK characters; standard English punctuation such as em-dashes and smart quotes is allowed), parsed strictly via `pyyaml==6.0.5` (`yaml.safe_load()`).
 - **No Vendor-Locked Agent Files**:
   - `.claude/agents/*.md` files are invisible to Codex and Antigravity and often pin legacy vendor models. Migrate their workflow rules into `.agents/skills/` and retire `.claude/agents/*.md` (`--retire-claude-agents` moves them safely to `.git/harness-backup/claude-agents/`).
 
@@ -50,21 +50,26 @@ This specification defines the 4 physical invariants wired and deterministically
 
 ### 4.1 Credential Dual Lock (`.gitignore` + `.claude/settings.json`)
 - `.gitignore` excludes `.env`, `.env.*` (with `!.env.example` exception), `.dev.vars`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `.mcp.json`, `.agents/mcp_config.json`, `.codex/config.toml`, `.claude/settings.local.json`, and `.claude/skills`.
-- `.claude/settings.json` merges the required `permissions.deny` rules while preserving any existing `allow` or project keys:
+- `.claude/settings.json` merges the required 20 `permissions.deny` rules while preserving any existing `allow` or project keys:
   - `Read(./.env)`, `Edit(./.env)`, `Write(./.env)`, `Read(**/.env)`, `Edit(**/.env)`, `Write(**/.env)`
   - `Read(./.env.local)`, `Edit(./.env.local)`, `Read(**/.env.local)`
   - `Read(./.dev.vars)`, `Edit(./.dev.vars)`, `Read(**/.dev.vars)`
-  - `Read(**/*.pem)`, `Read(**/*.key)`
+  - `Read(**/*.pem)`, `Read(**/*.key)`, `Read(**/*.p12)`, `Read(**/*.pfx)`
   - `Read(./.mcp.json)`, `Read(./.agents/mcp_config.json)`, `Read(./.codex/config.toml)`
-  - `Bash(cat:*.env*)`
-- Wildcards such as `Read(./.env.*)` or `Read(**/.env.*)` are explicitly forbidden so `.env.example` remains readable by agents.
+  - `Bash(cat *.env*)` (current Claude Code space-separated wildcard syntax)
+- Wildcards such as `Read(./.env.*)` or `Read(**/.env.*)` are explicitly forbidden so `.env.example` remains readable by agents, and deprecated colon-syntax shell rules (`Bash(<cmd>:*.env*)`) are flagged and automatically stripped during `--wire`.
 
-### 4.2 Pure-POSIX `#!/bin/sh` Git Hooks (`.githooks/`, `core.hooksPath = .githooks`)
+### 4.2 Pure-POSIX `#!/bin/sh` Git Hooks (`.githooks/`, Brownfield-Safe `core.hooksPath`)
 Git hooks are self-contained POSIX shell scripts with no language-runtime dependency:
 - **`.githooks/pre-commit`** (`0755`, `LF`, pure `#!/bin/sh`):
-  - Blocks staged forbidden secret/key/MCP file paths (`.env`, `.env.*` except `.env.example`, `.dev.vars`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `.mcp.json`, `.agents/mcp_config.json`, `.codex/config.toml`, `.claude/settings.local.json`).
-  - Scans added diff lines (`git diff --cached -U0`) for leaked API tokens (`sk-ant-*`, `sk-proj-*`, `ghp_*`, `github_pat_*`, `xoxb-*`, `xoxp-*`, `AIza*`, `AKIA*`), PEM private key headers, and Korean Resident Registration Number (RRN) patterns.
+  - Blocks staged Git symlinks (`mode 120000` via `git -c core.quotepath=false diff --cached --raw --diff-filter=ACMR`) while permitting `git rm` cleanup commits.
+  - Uses `set -f` and `git -c core.quotepath=false` to safely block staged forbidden secret/key/MCP/skills paths (`.env`, `.env.*` except `.env.example`, `.dev.vars`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `.mcp.json`, `.agents/mcp_config.json`, `.codex/config.toml`, `.claude/settings.local.json`, and `.claude/skills` at root or nested paths).
+  - Scans all added diff lines (`^\+` excluding `^\+\+\+( |$)`, catching lines starting with `+`) for leaked API tokens (`sk-ant-*`, `sk-proj-*`, `ghp_*`, `github_pat_*`, `xoxb-*`, `xoxp-*`, `AIza*`, `AKIA*` with exact boundaries), PEM private key headers, and Korean Resident Registration Number (RRN) patterns.
 - **`.githooks/pre-push`** (`0755`, `LF`, pure `#!/bin/sh`, optional per Step 1 policy):
   - `local-only`: Blocks all external `git push` unless `ALLOW_HARNESS_PUSH_OVERRIDE=1` is explicitly exported.
   - `private-allowlist`: Permits pushing ONLY when the destination remote URL (`$2`) matches one of the configured allowlisted substrings/patterns (otherwise exits non-zero unless `ALLOW_HARNESS_PUSH_OVERRIDE=1`).
   - `none`: Leaves push unrestricted / preserves existing repository push behavior.
+- **Brownfield Foreign `core.hooksPath` & 2nd-PC Clone Safety**:
+  - When a repository already configures a foreign `core.hooksPath` (such as Husky v9 `.husky/_`), `--wire` preserves it by default, backs up any non-managed `.githooks/*` losslessly to `.git/harness-backup/hooks/`, and emits chaining instructions targeting the effective hook directory (resolving `.husky/_` to parent `.husky/`). Pass `--force-hooks` to back up `previous-hooks-path.txt` and switch `core.hooksPath` to `.githooks`.
+  - `verify` accepts either `core.hooksPath = .githooks` or a foreign `core.hooksPath` whose effective `pre-commit` (and `pre-push`, if `.githooks/pre-push` exists) invokes `.githooks/pre-commit` (and `.githooks/pre-push`).
+  - On a fresh `git clone` on a 2nd PC, restore both `git config core.hooksPath .githooks` (for `.githooks`-managed repos) and the local `.claude/skills` link.

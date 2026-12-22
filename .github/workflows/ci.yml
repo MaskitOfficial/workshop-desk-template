@@ -224,10 +224,10 @@ jobs:
 
               try:
                   # 2. Clone factory & spawn sibling minsu-desk (default auto strategy)
-                  maskit_dir = e2e_root / "maskit"
-                  maskit_dir.mkdir(parents=True, exist_ok=True)
-                  factory_clone = maskit_dir / "workshop-desk-template"
-                  run([GIT_BIN, "clone", REPO_ROOT.as_posix(), str(factory_clone)], cwd=maskit_dir)
+                  work_dir = e2e_root / "work"
+                  work_dir.mkdir(parents=True, exist_ok=True)
+                  factory_clone = work_dir / "workshop-desk-template"
+                  run([GIT_BIN, "clone", REPO_ROOT.as_posix(), str(factory_clone)], cwd=work_dir)
                   run([UV_BIN, "run", "--script", "scripts/sync_desk.py"], cwd=factory_clone)
 
                   run(
@@ -260,7 +260,7 @@ jobs:
                   assert factory_status == "", f"Factory was mutated: {factory_status!r}"
                   assert not (factory_clone / ".env").exists(), "Factory must not create .env"
 
-                  minsu_desk = maskit_dir / "minsu-desk"
+                  minsu_desk = work_dir / "minsu-desk"
                   assert minsu_desk.is_dir(), "minsu-desk was not created"
                   assert not (minsu_desk / "LICENSE").exists(), "LICENSE must not be copied to spawned desk"
                   assert not (minsu_desk / ".github").exists(), ".github must not be copied to spawned desk"
@@ -373,8 +373,8 @@ jobs:
                       expect_ok=False,
                   )
                   assert bad_date_proc.returncode != 0, "Invalid --date must fail"
-                  assert not (maskit_dir / "rollback-date-desk").exists(), "Target created on invalid --date"
-                  assert not list(maskit_dir.glob(".rollback-date-desk.staging-*")), "Staging residue on invalid --date"
+                  assert not (work_dir / "rollback-date-desk").exists(), "Target created on invalid --date"
+                  assert not list(work_dir.glob(".rollback-date-desk.staging-*")), "Staging residue on invalid --date"
 
                   cold_uv_cache = e2e_root / "cold-uv-cache"
                   cold_uv_cache.mkdir(parents=True, exist_ok=True)
@@ -418,8 +418,8 @@ jobs:
                   assert net_fail_proc.returncode != 0, "Broken proxy cold-cache provision must fail"
                   combined_fail = net_fail_proc.stderr + net_fail_proc.stdout
                   assert "UV_NATIVE_TLS=1" in combined_fail and "SSL_CERT_FILE" in combined_fail, combined_fail
-                  assert not (maskit_dir / "rollback-net-desk").exists(), "Rollback failed: target desk exists"
-                  assert not list(maskit_dir.glob(".rollback-net-desk.staging-*")), (
+                  assert not (work_dir / "rollback-net-desk").exists(), "Rollback failed: target desk exists"
+                  assert not list(work_dir.glob(".rollback-net-desk.staging-*")), (
                       "Rollback failed: staging directory left behind"
                   )
                   assert run([GIT_BIN, "status", "--porcelain"], cwd=factory_clone).stdout.strip() == ""
@@ -456,7 +456,7 @@ jobs:
                       ],
                       cwd=factory_clone,
                   )
-                  winfb_desk = maskit_dir / "winfb-desk"
+                  winfb_desk = work_dir / "winfb-desk"
                   run([UV_BIN, "run", "--script", "scripts/check_desk.py"], cwd=winfb_desk)
 
                   winfb_agents = winfb_desk / "AGENTS.md"
@@ -840,7 +840,7 @@ jobs:
                       expect_ok=False,
                   )
                   assert blocked_push.returncode != 0, "pre-push must block *workshop-desk-template*"
-                  assert "MaskitSec Push Guard" in (blocked_push.stderr + blocked_push.stdout), blocked_push.stderr
+                  assert "Push Guard" in (blocked_push.stderr + blocked_push.stdout), blocked_push.stderr
                   run([GIT_BIN, "remote", "remove", "upstream"], cwd=minsu_desk)
 
                   # Verify ALLOW_TEMPLATE_RELEASE_PUSH=1 override on factory_clone
