@@ -1,0 +1,17 @@
+mutability_keys: [x-garden-mutability, x-desk-mutability]
+mutability_rules:
+  archive-candidate:
+    filename_globs: ["*-goal-spec.md"]
+  synthesis:
+    filename_globs: ["overview.md"]
+  evidence:
+    path_prefixes: ["tracking/"]
+    types: ["Evidence", "Transcript"]
+skip_budget_types: ["Tracking"]
+exempt_flat_dir_patterns: ["^decisions$", "^tracking/\\d{4}-\\d{2}$"]
+archive_dir: "archive"
+locale: "ko"
+extra_id_patterns:
+  - "\\bR\\d{2}[A-Z]{2}\\d{6,}\\b"
+  - "\\b(?=[0-9A-Z]*\\d)[CDFGU][0-9A-Z]{8,12}\\b"
+  - "\\bp1\\d{15}\\b"

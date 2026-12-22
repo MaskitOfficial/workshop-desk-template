@@ -296,7 +296,7 @@ def snapshot_tree(root: Path) -> dict[str, tuple[int, int]]:
     return snap
 
 
-def detect_path_traps(target: Path, desk_root: Path | None) -> list[str]:
+def detect_path_traps(target: Path, parent_root: Path | None) -> list[str]:
     traps: list[str] = []
     resolved = target.expanduser().resolve()
     norm = resolved.as_posix().lower()
@@ -320,17 +320,12 @@ def detect_path_traps(target: Path, desk_root: Path | None) -> list[str]:
         if a == b and len(a) > 3:
             traps.append("double-zip-wrapper")
 
-    check_desk = desk_root.expanduser().resolve() if desk_root else None
-    if check_desk is None:
-        for parent in resolved.parents:
-            if (parent / "kb" / "index.md").is_file() and (parent / "AGENTS.md").is_file():
-                check_desk = parent
-                break
-    if check_desk is not None:
+    if parent_root is not None:
+        check_parent = parent_root.expanduser().resolve()
         try:
-            resolved.relative_to(check_desk)
-            if resolved != check_desk:
-                traps.append(f"nested-inside-desk ({check_desk})")
+            resolved.relative_to(check_parent)
+            if resolved != check_parent:
+                traps.append(f"nested-inside-parent-root ({check_parent})")
         except ValueError:
             pass
     return traps
@@ -408,7 +403,7 @@ def list_git_index_issues(target: Path) -> tuple[list[str], list[str]]:
     return symlinks, forbidden
 
 
-def scan_workspace_leaks(target: Path) -> list[str]:
+def scan_workspace_leaks(target: Path, pii_locale: str = "none") -> list[str]:
     leaks: list[str] = []
     for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
         current = Path(dirpath)
@@ -437,15 +432,31 @@ def scan_workspace_leaks(target: Path) -> list[str]:
             for label, pat in TOKEN_PATTERNS:
                 if pat.search(text):
                     leaks.append(f"{rel}: potential {label} detected.")
-            if KOREAN_RRN_RE.search(text):
+            if pii_locale == "ko" and KOREAN_RRN_RE.search(text):
                 leaks.append(f"{rel}: potential Korean RRN pattern detected.")
     return leaks
 
 
-def build_pre_commit_hook() -> str:
+def parse_hook_pii_locale(hook_text: str) -> str | None:
+    m = re.search(r"^#\s*pii-locale:\s*(ko|none)\s*$", hook_text, re.MULTILINE)
+    return m.group(1) if m else None
+
+
+def build_pre_commit_hook(pii_locale: str = "none") -> str:
+    rrn_var = ""
+    rrn_block = ""
+    if pii_locale == "ko":
+        rrn_var = 'RRN_PAT="(^|[^0-9A-Za-z-])[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])-[1-8][0-9]{6}([^0-9A-Za-z]|$)"\n'
+        rrn_block = (
+            'if printf "%s\\n" "$added_lines" | LC_ALL=C grep -Eq "$RRN_PAT"; then\n'
+            '  echo "[Harness Pre-Commit] Blocked: potential Korean RRN pattern detected in staged diff." >&2\n'
+            "  exit 1\n"
+            "fi\n"
+        )
     return (
         "#!/bin/sh\n"
         "# Managed by build-harness (pure POSIX sh)\n"
+        f"# pii-locale: {pii_locale}\n"
         "set -eu\n\n"
         "if git -c core.quotepath=false diff --cached --raw --diff-filter=ACMR | LC_ALL=C grep -Eq '^:[0-7]{6} 120000 '; then\n"
         '  echo "[Harness Pre-Commit] Blocked: staged Git symlink (mode 120000) is prohibited." >&2\n'
@@ -489,7 +500,8 @@ def build_pre_commit_hook() -> str:
         'END_MARK="PRIVATE KEY-----"\n'
         'PEM_PAT="${BEGIN_MARK} [A-Z0-9 ]*${END_MARK}"\n'
         'TOKEN_PAT="(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xoxb-[A-Za-z0-9-]{8,}|xoxp-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{35}([^A-Za-z0-9_-]|$)|AKIA[0-9A-Z]{16}([^A-Za-z0-9_-]|$))"\n'
-        'RRN_PAT="(^|[^0-9A-Za-z-])[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])-[1-8][0-9]{6}([^0-9A-Za-z]|$)"\n\n'
+        + rrn_var
+        + "\n"
         'if printf "%s\\n" "$added_lines" | LC_ALL=C grep -Eq "$TOKEN_PAT"; then\n'
         '  echo "[Harness Pre-Commit] Blocked: potential API token detected in staged diff." >&2\n'
         "  exit 1\n"
@@ -498,11 +510,8 @@ def build_pre_commit_hook() -> str:
         '  echo "[Harness Pre-Commit] Blocked: PEM private key detected in staged diff." >&2\n'
         "  exit 1\n"
         "fi\n"
-        'if printf "%s\\n" "$added_lines" | LC_ALL=C grep -Eq "$RRN_PAT"; then\n'
-        '  echo "[Harness Pre-Commit] Blocked: potential Korean RRN pattern detected in staged diff." >&2\n'
-        "  exit 1\n"
-        "fi\n"
-        "exit 0\n"
+        + rrn_block
+        + "exit 0\n"
     )
 
 
@@ -591,10 +600,10 @@ def merge_claude_settings(settings_path: Path) -> bool:
     return True
 
 
-def run_diagnose(target: Path, desk_root: Path | None) -> dict[str, Any]:
+def run_diagnose(target: Path, parent_root: Path | None) -> dict[str, Any]:
     exists = target.is_dir()
     before = snapshot_tree(target) if exists else {}
-    traps = detect_path_traps(target, desk_root)
+    traps = detect_path_traps(target, parent_root)
     gaps: list[str] = []
     inventory: dict[str, Any] = {"exists": exists}
 
@@ -729,6 +738,7 @@ def run_wire(
     no_git_init: bool,
     retire_claude_agents: bool,
     force_hooks: bool = False,
+    pii_locale: str = "none",
 ) -> dict[str, Any]:
     if push_policy == "private-allowlist" and not [p for p in allowed_remotes if p.strip()]:
         raise SystemExit("ERROR: --push-policy private-allowlist requires at least one --allow-remote <pattern>.")
@@ -895,8 +905,9 @@ def run_wire(
                         actions.append(f"Backed up custom .githooks/{name} -> {rel_bak}.")
 
         _backup_custom_hook("pre-commit")
-        write_lf_text(hooks_dir / "pre-commit", build_pre_commit_hook(), executable=True)
-        actions.append("Installed pure-POSIX .githooks/pre-commit (symlink/secret/token/RRN guard).")
+        write_lf_text(hooks_dir / "pre-commit", build_pre_commit_hook(pii_locale=pii_locale), executable=True)
+        guard_desc = "symlink/secret/token/RRN" if pii_locale == "ko" else "symlink/secret/token"
+        actions.append(f"Installed pure-POSIX .githooks/pre-commit ({guard_desc} guard; pii-locale: {pii_locale}).")
         if push_policy in {"local-only", "private-allowlist"}:
             _backup_custom_hook("pre-push")
             write_lf_text(
@@ -937,13 +948,14 @@ def run_wire(
         "mode": "wire",
         "target": str(target.resolve()),
         "push_policy": push_policy,
+        "pii_locale": pii_locale,
         "actions": actions,
         "backups": backups,
         "warnings": warnings,
     }
 
 
-def run_verify(target: Path) -> dict[str, Any]:
+def run_verify(target: Path, requested_pii_locale: str | None = None) -> dict[str, Any]:
     issues: list[str] = []
     warnings: list[str] = []
     checks: dict[str, str] = {}
@@ -1085,6 +1097,7 @@ def run_verify(target: Path) -> dict[str, Any]:
                 sec_issues.append(f".gitignore missing required entry '{req}'.")
 
     githooks_dir = target / ".githooks"
+    detected_pii_locale: str | None = None
     if has_git:
         if githooks_dir.is_dir():
             rc, out, _ = run_git(["config", "--get", "core.hooksPath"], target)
@@ -1112,6 +1125,20 @@ def run_verify(target: Path) -> dict[str, Any]:
             pre_commit = githooks_dir / "pre-commit"
             if not pre_commit.is_file():
                 sec_issues.append("Missing .githooks/pre-commit hook.")
+            else:
+                pc_text = pre_commit.read_text(encoding="utf-8", errors="replace")
+                detected_pii_locale = parse_hook_pii_locale(pc_text)
+                has_rrn_pat = "RRN_PAT=" in pc_text
+                if detected_pii_locale == "ko" and not has_rrn_pat:
+                    sec_issues.append(".githooks/pre-commit declares '# pii-locale: ko' but RRN_PAT guard is missing.")
+                elif detected_pii_locale == "none" and has_rrn_pat:
+                    sec_issues.append(".githooks/pre-commit declares '# pii-locale: none' but RRN_PAT guard is present.")
+                if requested_pii_locale is not None:
+                    actual_locale = detected_pii_locale if detected_pii_locale is not None else ("ko" if has_rrn_pat else "none")
+                    if actual_locale != requested_pii_locale:
+                        sec_issues.append(
+                            f".githooks/pre-commit pii-locale mismatch: expected '{requested_pii_locale}', found '{actual_locale}' (rerun --wire --pii-locale {requested_pii_locale})."
+                        )
             for hk in sorted(githooks_dir.iterdir()):
                 if hk.is_file():
                     if b"\r\n" in hk.read_bytes():
@@ -1121,7 +1148,8 @@ def run_verify(target: Path) -> dict[str, Any]:
         elif not (target / ".git" / "hooks" / "pre-commit").is_file():
             sec_issues.append("No active pre-commit secret guard found (.githooks/pre-commit or .git/hooks/pre-commit).")
 
-    sec_issues.extend(scan_workspace_leaks(target))
+    effective_pii_locale = requested_pii_locale if requested_pii_locale is not None else (detected_pii_locale or "none")
+    sec_issues.extend(scan_workspace_leaks(target, pii_locale=effective_pii_locale))
     issues.extend(sec_issues)
     checks["security_and_hooks"] = "PASS" if not sec_issues else "FAIL"
 
@@ -1129,6 +1157,7 @@ def run_verify(target: Path) -> dict[str, Any]:
         "mode": "verify",
         "status": "PASS" if not issues else "FAIL",
         "target": str(target.resolve()),
+        "pii_locale": effective_pii_locale,
         "issues": issues,
         "warnings": warnings,
         "checks": checks,
@@ -1144,7 +1173,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--diagnose", action="store_true", help="Read-only inspection (0-byte mutation asserted).")
     mode.add_argument("--wire", action="store_true", help="Wire physical cross-agent/cross-OS plumbing.")
-    parser.add_argument("--desk-root", default=None, help="Host desk root path for nested-inside-desk detection.")
+    parser.add_argument(
+        "--parent-root",
+        "--desk-root",
+        dest="parent_root",
+        default=None,
+        help="Optional host parent root path for nested-inside-parent-root detection.",
+    )
+    parser.add_argument(
+        "--pii-locale",
+        choices=("none", "ko"),
+        default=None,
+        help="Optional regional PII guard locale (default: none on --wire; auto-detected from pre-commit marker on verify).",
+    )
     parser.add_argument(
         "--push-policy",
         choices=("none", "local-only", "private-allowlist"),
@@ -1181,10 +1222,10 @@ def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
     args = parse_args(sys.argv[1:] if argv is None else argv)
     target: Path = args.target_path
-    desk_root = Path(args.desk_root).expanduser() if args.desk_root else None
+    parent_root = Path(args.parent_root).expanduser() if args.parent_root else None
 
     if args.diagnose:
-        res = run_diagnose(target, desk_root)
+        res = run_diagnose(target, parent_root)
         if args.json:
             print(json.dumps(res, indent=2, ensure_ascii=False))
         else:
@@ -1220,6 +1261,7 @@ def main(argv: list[str] | None = None) -> int:
             no_git_init=args.no_git_init,
             retire_claude_agents=args.retire_claude_agents,
             force_hooks=args.force_hooks,
+            pii_locale=args.pii_locale or "none",
         )
         if args.json:
             print(json.dumps(res, indent=2, ensure_ascii=False))
@@ -1237,7 +1279,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  - {b}")
         return 0
 
-    res = run_verify(target)
+    res = run_verify(target, requested_pii_locale=args.pii_locale)
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:

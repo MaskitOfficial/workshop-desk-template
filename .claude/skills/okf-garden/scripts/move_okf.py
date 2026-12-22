@@ -16,6 +16,7 @@ import subprocess
 import sys
 import unicodedata
 import urllib.parse
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,36 @@ from typing import Any
 import yaml
 
 FRONTMATTER_BOUNDARY = "---"
+GARDEN_CONFIG_FILENAME = ".okf-garden.yaml"
+DEFAULT_BACKUP_DIR_NAME = ".okf-backups"
+ALLOWED_CONFIG_KEYS = frozenset(
+    {
+        "mutability_keys",
+        "mutability_rules",
+        "stale_hub_classes",
+        "pending_skip_classes",
+        "skip_budget_types",
+        "exempt_flat_dir_patterns",
+        "archive_dir",
+        "locale",
+        "extra_id_patterns",
+        "backup_dir",
+        "gitless_marker",
+    }
+)
+
+
+class ConfigError(RuntimeError):
+    """Fail-closed configuration or symlink boundary error (exit 2)."""
+
+
+@dataclass(frozen=True)
+class MoveConfig:
+    config_path: Path | None
+    backup_dir: Path
+    backup_dir_anchor: Path | None
+    gitless_marker: Path | None
+    gitless_marker_anchor: Path | None
 FENCE_OPEN_RE = re.compile(r"^(?:[ \t]*>[ \t]*)*[ \t]*(`{3,}|~{3,})(.*)$")
 FENCE_CLOSE_RE = re.compile(r"^(?:[ \t]*>[ \t]*)*[ \t]*(`{3,}|~{3,})[ \t]*$")
 DATE_HEADING_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})\s*$")
@@ -119,24 +150,153 @@ def _run_validator(validator: Path, bundle_root: Path) -> tuple[int, str]:
         return 1, proc.stdout or proc.stderr
 
 
-def _detect_history_context(bundle_root: Path) -> tuple[str, Path, Path]:
-    desk_root = bundle_root if (bundle_root / ".desk").is_dir() else bundle_root.parent
-    mode_file = desk_root / ".desk" / "mode.json"
-    if mode_file.is_file():
+def _assert_no_symlink_chain(raw_path: Path, anchor: Path | None = None) -> None:
+    if _is_symlink_or_reparse(raw_path):
+        raise ConfigError(f"Symlink/reparse point prohibited: {raw_path}")
+    if anchor is not None and not raw_path.is_absolute():
+        cur = anchor
+        for part in raw_path.parts:
+            cur = cur / part
+            if _is_symlink_or_reparse(cur):
+                raise ConfigError(f"Symlink/reparse point prohibited along path: {cur}")
+        return
+    if anchor is not None:
         try:
-            cfg = json.loads(mode_file.read_text(encoding="utf-8"))
-            if (
-                str(cfg.get("mode", "")).lower() == "gitless"
-                or cfg.get("git") is False
-                or cfg.get("gitless") is True
-            ):
-                return "gitless", desk_root, desk_root
-        except Exception:
-            pass
+            rel = raw_path.relative_to(anchor)
+        except ValueError:
+            rel = None
+        if rel is not None:
+            cur = anchor
+            for part in rel.parts:
+                cur = cur / part
+                if _is_symlink_or_reparse(cur):
+                    raise ConfigError(f"Symlink/reparse point prohibited along path: {cur}")
+
+
+def _resolve_rel_path(raw: str, base_dir: Path) -> tuple[Path, Path | None]:
+    p = Path(raw).expanduser()
+    if p.is_absolute():
+        _assert_no_symlink_chain(p)
+        return p.resolve(strict=False), None
+    _assert_no_symlink_chain(p, anchor=base_dir)
+    return (base_dir / p).resolve(strict=False), base_dir
+
+
+def _load_move_config(
+    bundle_root: Path,
+    cli_config: Path | None = None,
+    cli_backup_dir: Path | None = None,
+) -> MoveConfig:
+    """Load optional flat .okf-garden.yaml with strict fail-closed validation.
+
+    Lookup order:
+    1. --config <path> (resolved from CWD)
+    2. <bundle_root>/.okf-garden.yaml
+    3. <bundle_root>/../.okf-garden.yaml
+    4. Neutral defaults (backup_dir=<bundle_root>/.okf-backups, gitless_marker=None)
+    """
+    chosen: Path | None = None
+    cwd_root = Path.cwd().resolve()
+    if cli_config is not None:
+        raw_cli = cli_config.expanduser()
+        if not raw_cli.is_absolute():
+            _assert_no_symlink_chain(raw_cli, anchor=cwd_root)
+            raw_cli = cwd_root / raw_cli
+        else:
+            _assert_no_symlink_chain(raw_cli)
+        if not raw_cli.is_file():
+            raise ConfigError(f"Config file not found: {raw_cli}")
+        chosen = raw_cli.resolve()
+    else:
+        for cand in (bundle_root / GARDEN_CONFIG_FILENAME, bundle_root.parent / GARDEN_CONFIG_FILENAME):
+            if _is_symlink_or_reparse(cand):
+                raise ConfigError(f"Refusing symlink config file: {cand}")
+            if cand.is_file():
+                chosen = cand.resolve()
+                break
+
+    backup_dir = (bundle_root / DEFAULT_BACKUP_DIR_NAME).resolve(strict=False)
+    backup_dir_anchor: Path | None = bundle_root
+    gitless_marker: Path | None = None
+    gitless_marker_anchor: Path | None = None
+
+    if chosen is not None:
+        try:
+            raw_text = chosen.read_text(encoding="utf-8-sig")
+            loaded = yaml.safe_load(raw_text)
+        except (OSError, yaml.YAMLError) as exc:
+            raise ConfigError(f"Failed to parse {chosen}: {exc}") from exc
+        if loaded is None:
+            loaded = {}
+        if not isinstance(loaded, dict):
+            raise ConfigError(f"Invalid config root in {chosen}: expected YAML mapping.")
+        unknown = sorted(set(loaded.keys()) - ALLOWED_CONFIG_KEYS)
+        if unknown:
+            raise ConfigError(f"Unknown config key(s) in {chosen}: {', '.join(unknown)}")
+        cfg_dir = chosen.parent
+
+        if "backup_dir" in loaded and loaded["backup_dir"] is not None:
+            if not isinstance(loaded["backup_dir"], str) or not loaded["backup_dir"].strip():
+                raise ConfigError("Invalid config field 'backup_dir': expected non-empty string or null.")
+            backup_dir, backup_dir_anchor = _resolve_rel_path(loaded["backup_dir"].strip(), cfg_dir)
+
+        if "gitless_marker" in loaded and loaded["gitless_marker"] is not None:
+            if not isinstance(loaded["gitless_marker"], str) or not loaded["gitless_marker"].strip():
+                raise ConfigError("Invalid config field 'gitless_marker': expected non-empty string or null.")
+            gitless_marker, gitless_marker_anchor = _resolve_rel_path(loaded["gitless_marker"].strip(), cfg_dir)
+
+    if cli_backup_dir is not None:
+        backup_dir, backup_dir_anchor = _resolve_rel_path(str(cli_backup_dir), cwd_root)
+    elif backup_dir_anchor == bundle_root:
+        _assert_no_symlink_chain(Path(DEFAULT_BACKUP_DIR_NAME), anchor=bundle_root)
+
+    return MoveConfig(
+        config_path=chosen,
+        backup_dir=backup_dir,
+        backup_dir_anchor=backup_dir_anchor,
+        gitless_marker=gitless_marker,
+        gitless_marker_anchor=gitless_marker_anchor,
+    )
+
+
+def _check_gitless_marker(cfg: MoveConfig) -> bool:
+    if cfg.gitless_marker is None:
+        return False
+    _assert_no_symlink_chain(cfg.gitless_marker, anchor=cfg.gitless_marker_anchor)
+    if not cfg.gitless_marker.exists():
+        return False
+    if not cfg.gitless_marker.is_file():
+        raise ConfigError(f"Configured gitless_marker is not a regular file: {cfg.gitless_marker}")
+    if cfg.gitless_marker.suffix.lower() == ".json":
+        try:
+            data = json.loads(cfg.gitless_marker.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ConfigError(f"Failed to parse JSON gitless_marker {cfg.gitless_marker}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ConfigError(f"Invalid JSON gitless_marker {cfg.gitless_marker}: expected object.")
+        return (
+            str(data.get("mode", "")).lower() == "gitless"
+            or data.get("git") is False
+            or data.get("gitless") is True
+        )
+    return True
+
+
+def _detect_history_context(
+    bundle_root: Path,
+    cfg: MoveConfig,
+    force_gitless: bool = False,
+) -> tuple[str, Path, Path | None]:
+    """Return (history_mode, workspace_root, git_root_or_none).
+
+    workspace_root is strictly bounded to git_root -> config_path.parent -> bundle_root
+    (zero-config mode never escapes to bundle_root.parent).
+    """
+    non_git_ws = cfg.config_path.parent if cfg.config_path is not None else bundle_root
+    if force_gitless or _check_gitless_marker(cfg):
+        return "gitless", non_git_ws, None
     if shutil.which("git") is None:
-        return "gitless", desk_root, desk_root
-    if not (desk_root / ".git").exists() and not (bundle_root / ".git").exists():
-        return "gitless", desk_root, desk_root
+        return "gitless", non_git_ws, None
     proc = subprocess.run(
         ["git", "-C", str(bundle_root), "rev-parse", "--show-toplevel"],
         capture_output=True,
@@ -148,7 +308,7 @@ def _detect_history_context(bundle_root: Path) -> tuple[str, Path, Path]:
     if proc.returncode == 0 and proc.stdout.strip():
         git_top = Path(proc.stdout.strip()).resolve()
         return "git", git_top, git_top
-    return "gitless", desk_root, desk_root
+    return "gitless", non_git_ws, None
 
 
 def _check_git_clean(git_root: Path, bundle_root: Path) -> tuple[bool, str]:
@@ -170,13 +330,17 @@ def _check_git_clean(git_root: Path, bundle_root: Path) -> tuple[bool, str]:
 
 
 def _create_gitless_backup(
-    workspace_root: Path, files_to_backup: list[Path], operation: str, max_backups: int = 20
+    backups_root: Path,
+    backups_anchor: Path | None,
+    bundle_root: Path,
+    files_to_backup: list[Path],
+    operation: str,
+    max_backups: int = 20,
 ) -> Path:
-    desk_dir = workspace_root / ".desk"
-    backups_root = desk_dir / "backups"
-    if _is_symlink_or_reparse(desk_dir) or _is_symlink_or_reparse(backups_root):
-        raise RuntimeError("Symlink/reparse point detected at .desk or .desk/backups.")
+    _assert_no_symlink_chain(backups_root, anchor=backups_anchor)
     backups_root.mkdir(parents=True, exist_ok=True)
+    if _is_symlink_or_reparse(backups_root):
+        raise ConfigError(f"Symlink/reparse point detected at backup directory: {backups_root}")
     base_stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     stamp = base_stamp
     seq = 1
@@ -186,22 +350,28 @@ def _create_gitless_backup(
     backup_dir = backups_root / stamp
     backup_dir.mkdir(parents=True, exist_ok=False)
     manifest: list[dict[str, str]] = []
+    bundle_res = bundle_root.resolve()
     for src in sorted(set(files_to_backup)):
         if not src.is_file() or _is_symlink_or_reparse(src):
             continue
+        src_res = src.resolve()
         try:
-            rel = src.resolve().relative_to(workspace_root.resolve())
+            rel_bundle = src_res.relative_to(bundle_res)
+            dst = backup_dir / bundle_root.name / rel_bundle
+            rel_record = _nfc(rel_bundle.as_posix())
         except ValueError:
-            rel = Path(src.name)
-        dst = backup_dir / rel
+            dst = backup_dir / "_external" / src.name
+            rel_record = f"_external/{src.name}"
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
-        manifest.append({"original": str(src), "backup": str(dst)})
+        manifest.append({"rel": rel_record, "original": str(src), "backup": str(dst)})
     (backup_dir / "manifest.json").write_text(
         json.dumps(
             {
                 "timestamp": stamp,
                 "operation": operation,
+                "bundle_name": bundle_root.name,
+                "bundle_root": str(bundle_res),
                 "files": manifest,
             },
             ensure_ascii=False,
@@ -914,11 +1084,20 @@ def _atomic_apply_writes(
 
 
 def cmd_move(args: argparse.Namespace) -> int:
-    bundle_root = args.bundle_root.expanduser().resolve()
-    workspace_root = bundle_root.parent
-    if not bundle_root.is_dir():
-        print(f"Error: bundle root not found: {bundle_root}", file=sys.stderr)
+    raw_bundle = args.bundle_root.expanduser()
+    if _is_symlink_or_reparse(raw_bundle) or not raw_bundle.is_dir():
+        print(f"Error: bundle root not found or symlink: {raw_bundle}", file=sys.stderr)
         return 1
+    bundle_root = raw_bundle.resolve()
+
+    try:
+        cfg = _load_move_config(bundle_root, cli_config=args.config, cli_backup_dir=args.backup_dir)
+        history_mode, workspace_root, git_root = _detect_history_context(
+            bundle_root, cfg, force_gitless=bool(args.gitless)
+        )
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
 
     validator = _find_validator(args.validator)
     if validator is None:
@@ -1001,11 +1180,10 @@ def cmd_move(args: argparse.Namespace) -> int:
         print(pre_out, file=sys.stderr)
         return 1
 
-    history_mode, git_or_ws_root, backup_base = _detect_history_context(bundle_root)
     git_dirty = False
     dirty_out = ""
-    if history_mode == "git":
-        clean, dirty_out = _check_git_clean(git_or_ws_root, bundle_root)
+    if history_mode == "git" and git_root is not None:
+        clean, dirty_out = _check_git_clean(git_root, bundle_root)
         git_dirty = not clean
         if git_dirty and args.apply and not args.allow_dirty:
             print(
@@ -1114,7 +1292,13 @@ def cmd_move(args: argparse.Namespace) -> int:
         return 0
 
     if history_mode == "gitless":
-        backup_dir = _create_gitless_backup(backup_base, list(writes.keys()) + deletes, "move")
+        try:
+            backup_dir = _create_gitless_backup(
+                cfg.backup_dir, cfg.backup_dir_anchor, bundle_root, list(writes.keys()) + deletes, "move"
+            )
+        except ConfigError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
         report["backup_dir"] = str(backup_dir)
 
     originals, created_dirs = _atomic_apply_writes(writes, deletes)
@@ -1167,8 +1351,19 @@ def _quarter_label(iso_date_str: str) -> str:
 
 
 def cmd_rotate_log(args: argparse.Namespace) -> int:
-    bundle_root = args.bundle_root.expanduser().resolve()
-    workspace_root = bundle_root.parent
+    raw_bundle = args.bundle_root.expanduser()
+    if _is_symlink_or_reparse(raw_bundle) or not raw_bundle.is_dir():
+        print(f"Error: bundle root not found or symlink: {raw_bundle}", file=sys.stderr)
+        return 1
+    bundle_root = raw_bundle.resolve()
+    try:
+        cfg = _load_move_config(bundle_root, cli_config=args.config, cli_backup_dir=args.backup_dir)
+        history_mode, workspace_root, git_root = _detect_history_context(
+            bundle_root, cfg, force_gitless=bool(args.gitless)
+        )
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     log_path = bundle_root / "log.md"
     if not log_path.is_file():
         print(f"Error: log.md not found in {bundle_root}", file=sys.stderr)
@@ -1190,7 +1385,7 @@ def cmd_rotate_log(args: argparse.Namespace) -> int:
         out_dir.relative_to(bundle_root)
         print(
             "Error: --out archive directory must be OUTSIDE bundle_root "
-            "(e.g. ../archive/logs) to keep OKF bundle pure.",
+            "(e.g., an external log archive directory) to keep the OKF bundle pure.",
             file=sys.stderr,
         )
         return 1
@@ -1208,11 +1403,10 @@ def cmd_rotate_log(args: argparse.Namespace) -> int:
         print(pre_out, file=sys.stderr)
         return 1
 
-    history_mode, git_or_ws_root, backup_base = _detect_history_context(bundle_root)
     git_dirty = False
     dirty_out = ""
-    if history_mode == "git":
-        clean, dirty_out = _check_git_clean(git_or_ws_root, bundle_root)
+    if history_mode == "git" and git_root is not None:
+        clean, dirty_out = _check_git_clean(git_root, bundle_root)
         git_dirty = not clean
         if git_dirty and args.apply and not args.allow_dirty:
             print(
@@ -1342,7 +1536,13 @@ def cmd_rotate_log(args: argparse.Namespace) -> int:
         return 0
 
     if history_mode == "gitless":
-        backup_dir = _create_gitless_backup(backup_base, list(writes.keys()), "rotate-log")
+        try:
+            backup_dir = _create_gitless_backup(
+                cfg.backup_dir, cfg.backup_dir_anchor, bundle_root, list(writes.keys()), "rotate-log"
+            )
+        except ConfigError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
         report["backup_dir"] = str(backup_dir)
 
     originals, created_dirs = _atomic_apply_writes(writes, [])
@@ -1398,14 +1598,16 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     raw_bundle = args.bundle_root.expanduser()
     if _is_symlink_or_reparse(raw_bundle) or not raw_bundle.is_dir():
         print(f"Error: invalid or symlink bundle root: {raw_bundle}", file=sys.stderr)
-        return 1
+        return 2 if _is_symlink_or_reparse(raw_bundle) else 1
     bundle_root = raw_bundle.resolve()
-    desk_root = bundle_root if (bundle_root / ".desk").is_dir() else bundle_root.parent
-    desk_dir = desk_root / ".desk"
-    backups_root = desk_dir / "backups"
-    if _is_symlink_or_reparse(desk_dir) or _is_symlink_or_reparse(backups_root):
-        print("Error: symlink detected at .desk or .desk/backups.", file=sys.stderr)
-        return 1
+    try:
+        cfg = _load_move_config(bundle_root, cli_config=args.config, cli_backup_dir=args.backup_dir)
+        _assert_no_symlink_chain(cfg.backup_dir, anchor=cfg.backup_dir_anchor)
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    backups_root = cfg.backup_dir
+    cwd_root = Path.cwd().resolve()
 
     resolved_files: list[tuple[Path, str]] = []
     seen_rels: set[str] = set()
@@ -1413,12 +1615,12 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
         p = Path(raw_f)
         if not p.is_absolute():
             cand = bundle_root / p
-            if not cand.exists() and (desk_root / p).exists():
-                cand = desk_root / p
+            if not cand.exists() and (cwd_root / p).exists():
+                cand = cwd_root / p
             p = cand
         if _is_symlink_or_reparse(p):
             print(f"Error: refusing to snapshot symlink/reparse point: {raw_f}", file=sys.stderr)
-            return 1
+            return 2
         p_abs = p.resolve(strict=False)
         try:
             rel_posix = _nfc(p_abs.relative_to(bundle_root).as_posix())
@@ -1427,7 +1629,7 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
             return 1
         if _has_symlink_ancestor(bundle_root / rel_posix, bundle_root):
             print(f"Error: symlink ancestor detected for target: {raw_f}", file=sys.stderr)
-            return 1
+            return 2
         if not p_abs.is_file():
             print(f"Error: file not found: {raw_f}", file=sys.stderr)
             return 1
@@ -1436,6 +1638,9 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
             resolved_files.append((p_abs, rel_posix))
 
     backups_root.mkdir(parents=True, exist_ok=True)
+    if _is_symlink_or_reparse(backups_root):
+        print(f"Error: symlink/reparse point detected at backup directory: {backups_root}", file=sys.stderr)
+        return 2
     base_stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     stamp = base_stamp
     seq = 1
@@ -1518,6 +1723,9 @@ def main() -> int:
         help="Leave a SPEC §5.4 deprecation stub (status: deprecated + superseded_by) at SRC (intra-bundle moves only).",
     )
     p_move.add_argument("--validator", type=Path, default=None)
+    p_move.add_argument("--config", type=Path, default=None, help="Optional .okf-garden.yaml path (resolved from CWD).")
+    p_move.add_argument("--backup-dir", type=Path, default=None, help="Override backup directory (resolved from CWD).")
+    p_move.add_argument("--gitless", action="store_true", help="Force gitless backup mode even inside a Git repository.")
     p_move.add_argument("--allow-dirty", action="store_true")
     p_move.add_argument("--apply", action="store_true", help="Apply changes (default is dry-run).")
     p_move.add_argument("--json", action="store_true", dest="as_json")
@@ -1525,18 +1733,24 @@ def main() -> int:
     p_rot = sub.add_parser("rotate-log", help="Rotate old log.md date sections outside bundle_root.")
     p_rot.add_argument("bundle_root", type=Path)
     p_rot.add_argument("--before", required=True, help="Rotate date headings strictly older than YYYY-MM-DD.")
-    p_rot.add_argument("--out", required=True, help="Archive directory OUTSIDE bundle_root (e.g. ../archive/logs).")
+    p_rot.add_argument("--out", required=True, help="External archive directory OUTSIDE bundle_root.")
     p_rot.add_argument("--validator", type=Path, default=None)
+    p_rot.add_argument("--config", type=Path, default=None, help="Optional .okf-garden.yaml path (resolved from CWD).")
+    p_rot.add_argument("--backup-dir", type=Path, default=None, help="Override backup directory (resolved from CWD).")
+    p_rot.add_argument("--gitless", action="store_true", help="Force gitless backup mode even inside a Git repository.")
     p_rot.add_argument("--allow-dirty", action="store_true")
     p_rot.add_argument("--apply", action="store_true", help="Apply changes (default is dry-run).")
     p_rot.add_argument("--json", action="store_true", dest="as_json")
 
     p_snap = sub.add_parser(
         "snapshot",
-        help="Save a pre-edit snapshot under .desk/backups/YYYYMMDD-HHMMSS/ for Gitless Rewrite Loss-Check.",
+        help="Save a pre-edit snapshot under the configured backup directory (default: <bundle>/.okf-backups/YYYYMMDD-HHMMSS/) for Gitless Rewrite Loss-Check.",
     )
     p_snap.add_argument("bundle_root", type=Path)
-    p_snap.add_argument("files", nargs="+", help="Concept file paths to snapshot (relative to bundle_root or workspace).")
+    p_snap.add_argument("files", nargs="+", help="Concept file paths to snapshot (relative to bundle_root or current working directory).")
+    p_snap.add_argument("--config", type=Path, default=None, help="Optional .okf-garden.yaml path (resolved from CWD).")
+    p_snap.add_argument("--backup-dir", type=Path, default=None, help="Override backup directory (resolved from CWD).")
+    p_snap.add_argument("--gitless", action="store_true", help="Explicitly mark gitless snapshot mode.")
     p_snap.add_argument("--max-backups", type=int, default=20, help="Maximum backup snapshots to retain (default: 20).")
     p_snap.add_argument("--json", action="store_true", dest="as_json")
 

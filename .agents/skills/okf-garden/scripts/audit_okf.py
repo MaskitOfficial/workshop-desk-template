@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import fnmatch
 import json
 import os
 import re
@@ -24,6 +25,7 @@ import sys
 import time
 import unicodedata
 import urllib.parse
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -37,7 +39,6 @@ URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]{1,}:")
 DATE_ONLY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})$")
 DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 DATED_CALLOUT_RE = re.compile(r"(?:\b20\d{2}[-./]\d{2}[-./]\d{2}\b|\b\d{1,2}/\d{1,2}\b)")
-TRACKING_SUBDIR_RE = re.compile(r"^tracking/\d{4}-\d{2}$")
 INDEX_BULLET_RE = re.compile(r"^\s*[-*]\s+\[[^\]]+\]\([^)]+\)\s*(?:[-–—:]\s*)?(.*)$")
 LOG_ENTRY_RE = re.compile(r"^\s*[-*]\s+(.*)$")
 MD_LINK_URL_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
@@ -60,8 +61,24 @@ LOCALE_PENDING_PATTERNS = {
 }
 
 VALID_MUTABILITY_CLASSES = ("archive-candidate", "synthesis", "evidence", "reference")
+RULE_MUTABILITY_CLASSES = ("archive-candidate", "synthesis", "evidence")
+GARDEN_CONFIG_FILENAME = ".okf-garden.yaml"
+DEFAULT_BACKUP_DIR_NAME = ".okf-backups"
+ALLOWED_CONFIG_KEYS = {
+    "mutability_keys",
+    "mutability_rules",
+    "stale_hub_classes",
+    "pending_skip_classes",
+    "skip_budget_types",
+    "exempt_flat_dir_patterns",
+    "archive_dir",
+    "locale",
+    "extra_id_patterns",
+    "backup_dir",
+    "gitless_marker",
+}
 
-# Rewrite Loss-Check constants (K1-3)
+# Rewrite Loss-Check constants (Mechanism core: locale- and host-neutral)
 EXT_URL_RE = re.compile(r"https?://[^\s<>\"'`\)\]]+")
 EPHEMERAL_URL_RE = re.compile(
     r"(?:/actions/runs/\d+|/pull/\d+|/issues/\d+|"
@@ -73,18 +90,11 @@ FOOTNOTE_REF_RE = re.compile(r"\[\^([A-Za-z0-9_-]+)\]")
 FOOTNOTE_DEF_LINE_RE = re.compile(r"^\s*\[\^([A-Za-z0-9_-]+)\]:.*$", re.MULTILINE)
 ISO_DATE_RE = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
 PERCENT_RE = re.compile(r"\b\d+(?:\.\d+)?%")
-PLATFORM_ID_RE = re.compile(
-    r"(?:\bR\d{2}[A-Z]{2}\d{6,}\b|"
-    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|"
-    r"\b[0-9a-f]{32}\b|"
-    r"\b(?=[0-9A-Z]*\d)[CDFGU][0-9A-Z]{8,12}\b|"
-    r"\bp1\d{15}\b)"
+CORE_ID_RE = re.compile(
+    r"(?:\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{32}\b)"
 )
-NEGATION_RE = re.compile(
-    r"(?:\uc54a|\uc544\ub2c8|\ubbf8\ud655\uc778|\ubbf8\uc815|\ubd88\uac00|\uae08\uc9c0|"
-    r"\bno\b|\bnot\b|\bnever\b|\bprohibited\b)",
-    re.IGNORECASE,
-)
+EN_NEGATION_RE = re.compile(r"(?:\bno\b|\bnot\b|\bnever\b|\bprohibited\b)", re.IGNORECASE)
+KO_NEGATION_RE = re.compile(r"(?:\uc54a|\uc544\ub2c8|\ubbf8\ud655\uc778|\ubbf8\uc815|\ubd88\uac00|\uae08\uc9c0)")
 KRW_COMPOUND_RE = re.compile(
     r"(?<!\d)(\d[\d,]*(?:\.\d+)?)\s*\uc5b5(?:\s*(\d[\d,]*(?:\.\d+)?)\s*\ub9cc)?\s*\uc6d0?"
 )
@@ -102,27 +112,299 @@ SHINGLE_STRIP_MD_RE = re.compile(r"[#*_`>|~]+")
 SNAPSHOT_DIR_RE = re.compile(r"^\d{8}-\d{6}(?:-\d+)?$")
 
 
-def _classify_mutability(rel_from_bundle: str, meta: dict[str, Any] | None) -> str:
+class ConfigError(RuntimeError):
+    """Fail-closed configuration or symlink boundary error (exit 2)."""
+
+
+@dataclass(frozen=True)
+class MutabilityRule:
+    filename_globs: tuple[str, ...] = ()
+    path_prefixes: tuple[str, ...] = ()
+    types: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class GardenConfig:
+    config_path: Path | None
+    mutability_keys: tuple[str, ...]
+    mutability_rules: dict[str, MutabilityRule]
+    stale_hub_classes: frozenset[str]
+    pending_skip_classes: frozenset[str]
+    skip_budget_types: frozenset[str]
+    exempt_flat_dir_patterns: tuple[re.Pattern[str], ...]
+    archive_dir: Path | None
+    locale: str | None
+    extra_id_patterns: tuple[re.Pattern[str], ...]
+    backup_dir: Path
+    backup_dir_explicit: bool
+    gitless_marker: Path | None
+
+
+def _default_mutability_rules() -> dict[str, MutabilityRule]:
+    return {
+        "archive-candidate": MutabilityRule(),
+        "synthesis": MutabilityRule(),
+        "evidence": MutabilityRule(types=frozenset({"evidence", "transcript"})),
+    }
+
+
+def _assert_no_symlink_chain(raw_path: Path, anchor: Path | None = None) -> None:
+    """Fail-closed if raw_path or any relative segment under anchor is a symlink/reparse point."""
+    if _is_symlink_or_reparse(raw_path):
+        raise ConfigError(f"Symlink/reparse point prohibited: {raw_path}")
+    if anchor is not None and not raw_path.is_absolute():
+        cur = anchor
+        for part in raw_path.parts:
+            cur = cur / part
+            if _is_symlink_or_reparse(cur):
+                raise ConfigError(f"Symlink/reparse point prohibited along path: {cur}")
+        return
+    if anchor is not None:
+        try:
+            rel = raw_path.relative_to(anchor)
+        except ValueError:
+            rel = None
+        if rel is not None:
+            cur = anchor
+            for part in rel.parts:
+                cur = cur / part
+                if _is_symlink_or_reparse(cur):
+                    raise ConfigError(f"Symlink/reparse point prohibited along path: {cur}")
+
+
+def _resolve_config_rel_path(raw: str, base_dir: Path, field_name: str) -> Path:
+    p = Path(raw).expanduser()
+    if p.is_absolute():
+        _assert_no_symlink_chain(p)
+        return p.resolve(strict=False)
+    combined = base_dir / p
+    _assert_no_symlink_chain(p, anchor=base_dir)
+    return combined.resolve(strict=False)
+
+
+def _as_str_list(value: Any, field_name: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigError(f"Invalid config field '{field_name}': expected list of strings.")
+    return [item for item in value]
+
+
+def _load_garden_config(bundle_root: Path, cli_config: Path | None = None) -> GardenConfig:
+    """Load optional flat .okf-garden.yaml with strict fail-closed validation.
+
+    Lookup order:
+    1. --config <path> (resolved from CWD; missing/symlink/invalid -> ConfigError -> exit 2)
+    2. <bundle_root>/.okf-garden.yaml
+    3. <bundle_root>/../.okf-garden.yaml
+    4. Built-in neutral defaults
+    """
+    chosen: Path | None = None
+    if cli_config is not None:
+        raw_cli = cli_config.expanduser()
+        cwd_root = Path.cwd().resolve()
+        if not raw_cli.is_absolute():
+            _assert_no_symlink_chain(raw_cli, anchor=cwd_root)
+            raw_cli = cwd_root / raw_cli
+        else:
+            _assert_no_symlink_chain(raw_cli)
+        if not raw_cli.is_file():
+            raise ConfigError(f"Config file not found: {raw_cli}")
+        chosen = raw_cli.resolve()
+    else:
+        for cand in (bundle_root / GARDEN_CONFIG_FILENAME, bundle_root.parent / GARDEN_CONFIG_FILENAME):
+            if _is_symlink_or_reparse(cand):
+                raise ConfigError(f"Refusing symlink config file: {cand}")
+            if cand.is_file():
+                chosen = cand.resolve()
+                break
+
+    mutability_keys: tuple[str, ...] = ("x-garden-mutability",)
+    mutability_rules = _default_mutability_rules()
+    stale_hub_classes = frozenset({"synthesis"})
+    pending_skip_classes = frozenset({"evidence"})
+    skip_budget_types: frozenset[str] = frozenset()
+    exempt_flat_dir_patterns: tuple[re.Pattern[str], ...] = ()
+    archive_dir: Path | None = None
+    locale: str | None = None
+    extra_id_patterns: tuple[re.Pattern[str], ...] = ()
+    backup_dir = (bundle_root / DEFAULT_BACKUP_DIR_NAME).resolve(strict=False)
+    backup_dir_explicit = False
+    gitless_marker: Path | None = None
+
+    if chosen is not None:
+        try:
+            raw_text = chosen.read_text(encoding="utf-8-sig")
+            loaded = yaml.safe_load(raw_text)
+        except (OSError, yaml.YAMLError) as exc:
+            raise ConfigError(f"Failed to parse {chosen}: {exc}") from exc
+        if loaded is None:
+            loaded = {}
+        if not isinstance(loaded, dict):
+            raise ConfigError(f"Invalid config root in {chosen}: expected YAML mapping.")
+        unknown = sorted(set(loaded.keys()) - ALLOWED_CONFIG_KEYS)
+        if unknown:
+            raise ConfigError(f"Unknown config key(s) in {chosen}: {', '.join(unknown)}")
+        cfg_dir = chosen.parent
+
+        if "mutability_keys" in loaded and loaded["mutability_keys"] is not None:
+            vals = [v.strip() for v in _as_str_list(loaded["mutability_keys"], "mutability_keys") if v.strip()]
+            if not vals:
+                raise ConfigError("Invalid config field 'mutability_keys': must be non-empty.")
+            mutability_keys = tuple(vals)
+
+        if "mutability_rules" in loaded and loaded["mutability_rules"] is not None:
+            raw_rules = loaded["mutability_rules"]
+            if not isinstance(raw_rules, dict):
+                raise ConfigError("Invalid config field 'mutability_rules': expected mapping.")
+            for cls_name, rule_val in raw_rules.items():
+                if cls_name not in RULE_MUTABILITY_CLASSES:
+                    raise ConfigError(
+                        f"Invalid mutability_rules class '{cls_name}': expected one of {', '.join(RULE_MUTABILITY_CLASSES)}."
+                    )
+                if rule_val is None:
+                    mutability_rules[cls_name] = MutabilityRule()
+                    continue
+                if not isinstance(rule_val, dict):
+                    raise ConfigError(f"Invalid mutability_rules.{cls_name}: expected mapping.")
+                bad_sub = sorted(set(rule_val.keys()) - {"filename_globs", "path_prefixes", "types"})
+                if bad_sub:
+                    raise ConfigError(f"Unknown mutability_rules.{cls_name} key(s): {', '.join(bad_sub)}")
+                globs = tuple(
+                    g.strip().lower()
+                    for g in _as_str_list(rule_val.get("filename_globs", []), f"mutability_rules.{cls_name}.filename_globs")
+                    if g.strip()
+                )
+                prefixes = tuple(
+                    _nfc(p.strip().replace("\\", "/").lstrip("/"))
+                    for p in _as_str_list(rule_val.get("path_prefixes", []), f"mutability_rules.{cls_name}.path_prefixes")
+                    if p.strip()
+                )
+                types = frozenset(
+                    t.strip().lower()
+                    for t in _as_str_list(rule_val.get("types", []), f"mutability_rules.{cls_name}.types")
+                    if t.strip()
+                )
+                mutability_rules[cls_name] = MutabilityRule(
+                    filename_globs=globs, path_prefixes=prefixes, types=types
+                )
+
+        if "stale_hub_classes" in loaded and loaded["stale_hub_classes"] is not None:
+            vals = [v.strip().lower() for v in _as_str_list(loaded["stale_hub_classes"], "stale_hub_classes") if v.strip()]
+            bad = [v for v in vals if v not in VALID_MUTABILITY_CLASSES]
+            if bad:
+                raise ConfigError(f"Invalid stale_hub_classes value(s): {', '.join(bad)}")
+            stale_hub_classes = frozenset(vals)
+
+        if "pending_skip_classes" in loaded and loaded["pending_skip_classes"] is not None:
+            vals = [v.strip().lower() for v in _as_str_list(loaded["pending_skip_classes"], "pending_skip_classes") if v.strip()]
+            bad = [v for v in vals if v not in VALID_MUTABILITY_CLASSES]
+            if bad:
+                raise ConfigError(f"Invalid pending_skip_classes value(s): {', '.join(bad)}")
+            pending_skip_classes = frozenset(vals)
+
+        if "skip_budget_types" in loaded and loaded["skip_budget_types"] is not None:
+            skip_budget_types = frozenset(
+                v.strip().lower()
+                for v in _as_str_list(loaded["skip_budget_types"], "skip_budget_types")
+                if v.strip()
+            )
+
+        if "exempt_flat_dir_patterns" in loaded and loaded["exempt_flat_dir_patterns"] is not None:
+            compiled: list[re.Pattern[str]] = []
+            for pat in _as_str_list(loaded["exempt_flat_dir_patterns"], "exempt_flat_dir_patterns"):
+                try:
+                    compiled.append(re.compile(pat))
+                except re.error as exc:
+                    raise ConfigError(f"Invalid regex in exempt_flat_dir_patterns ({pat!r}): {exc}") from exc
+            exempt_flat_dir_patterns = tuple(compiled)
+
+        if "archive_dir" in loaded and loaded["archive_dir"] is not None:
+            if not isinstance(loaded["archive_dir"], str) or not loaded["archive_dir"].strip():
+                raise ConfigError("Invalid config field 'archive_dir': expected non-empty string or null.")
+            archive_dir = _resolve_config_rel_path(loaded["archive_dir"].strip(), cfg_dir, "archive_dir")
+
+        if "locale" in loaded and loaded["locale"] is not None:
+            if not isinstance(loaded["locale"], str) or not loaded["locale"].strip():
+                raise ConfigError("Invalid config field 'locale': expected string or null.")
+            loc = loaded["locale"].strip().lower()
+            locale = None if loc == "none" else loc
+
+        if "extra_id_patterns" in loaded and loaded["extra_id_patterns"] is not None:
+            compiled_ids: list[re.Pattern[str]] = []
+            for pat in _as_str_list(loaded["extra_id_patterns"], "extra_id_patterns"):
+                try:
+                    compiled_ids.append(re.compile(pat))
+                except re.error as exc:
+                    raise ConfigError(f"Invalid regex in extra_id_patterns ({pat!r}): {exc}") from exc
+            extra_id_patterns = tuple(compiled_ids)
+
+        if "backup_dir" in loaded and loaded["backup_dir"] is not None:
+            if not isinstance(loaded["backup_dir"], str) or not loaded["backup_dir"].strip():
+                raise ConfigError("Invalid config field 'backup_dir': expected non-empty string or null.")
+            backup_dir = _resolve_config_rel_path(loaded["backup_dir"].strip(), cfg_dir, "backup_dir")
+            backup_dir_explicit = True
+
+        if "gitless_marker" in loaded and loaded["gitless_marker"] is not None:
+            if not isinstance(loaded["gitless_marker"], str) or not loaded["gitless_marker"].strip():
+                raise ConfigError("Invalid config field 'gitless_marker': expected non-empty string or null.")
+            gitless_marker = _resolve_config_rel_path(loaded["gitless_marker"].strip(), cfg_dir, "gitless_marker")
+
+    if not backup_dir_explicit:
+        _assert_no_symlink_chain(Path(DEFAULT_BACKUP_DIR_NAME), anchor=bundle_root)
+
+    return GardenConfig(
+        config_path=chosen,
+        mutability_keys=mutability_keys,
+        mutability_rules=mutability_rules,
+        stale_hub_classes=stale_hub_classes,
+        pending_skip_classes=pending_skip_classes,
+        skip_budget_types=skip_budget_types,
+        exempt_flat_dir_patterns=exempt_flat_dir_patterns,
+        archive_dir=archive_dir,
+        locale=locale,
+        extra_id_patterns=extra_id_patterns,
+        backup_dir=backup_dir,
+        backup_dir_explicit=backup_dir_explicit,
+        gitless_marker=gitless_marker,
+    )
+
+
+def _effective_locale(args_locale: str | None, cfg: GardenConfig) -> str | None:
+    if args_locale is not None:
+        loc = args_locale.strip().lower()
+        return None if loc in {"", "none"} else loc
+    return cfg.locale
+
+
+def _classify_mutability(
+    rel_from_bundle: str, meta: dict[str, Any] | None, cfg: GardenConfig | None = None
+) -> str:
     """Classify a concept into one of 4 exhaustive classes.
 
-    Explicit x-desk-mutability wins -> deterministic fallback precedence:
+    Explicit mutability_keys win -> deterministic fallback precedence:
     archive-candidate -> synthesis -> evidence -> reference (explicit default).
     """
+    keys = cfg.mutability_keys if cfg is not None else ("x-garden-mutability",)
+    rules = cfg.mutability_rules if cfg is not None else _default_mutability_rules()
     if isinstance(meta, dict):
-        raw_mut = meta.get("x-desk-mutability")
-        if isinstance(raw_mut, str):
-            norm = raw_mut.strip().lower()
-            if norm in VALID_MUTABILITY_CLASSES:
-                return norm
+        for k in keys:
+            raw_mut = meta.get(k)
+            if isinstance(raw_mut, str):
+                norm = raw_mut.strip().lower()
+                if norm in VALID_MUTABILITY_CLASSES:
+                    return norm
     rel_posix = _nfc(rel_from_bundle).lstrip("/")
     name = Path(rel_posix).name.lower()
-    if name.endswith("-goal-spec.md"):
-        return "archive-candidate"
-    if name == "overview.md":
-        return "synthesis"
     ctype = str((meta or {}).get("type") or "").strip().lower()
-    if rel_posix.startswith("tracking/") or ctype in {"evidence", "transcript"}:
-        return "evidence"
+    for cls_name in RULE_MUTABILITY_CLASSES:
+        rule = rules.get(cls_name)
+        if rule is None:
+            continue
+        if any(fnmatch.fnmatchcase(name, pat) for pat in rule.filename_globs):
+            return cls_name
+        if any(rel_posix.startswith(pfx) for pfx in rule.path_prefixes):
+            return cls_name
+        if ctype and ctype in rule.types:
+            return cls_name
     return "reference"
 
 
@@ -695,8 +977,14 @@ def run_audit(args: argparse.Namespace) -> int:
     if args.links_to:
         return run_links_to(bundle_root, args.links_to, args.as_json)
 
+    try:
+        cfg = _load_garden_config(bundle_root, cli_config=args.config)
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
     if args.loss_check:
-        return run_loss_check(args, bundle_root)
+        return run_loss_check(args, bundle_root, cfg)
 
     validator = _find_validator(args.validator)
     if validator is None:
@@ -772,7 +1060,7 @@ def run_audit(args: argparse.Namespace) -> int:
             }
         elif meta and str(meta.get("type") or "").strip():
             status = str(meta.get("status") or "stable").strip().lower()
-            mutability = _classify_mutability(rel, meta)
+            mutability = _classify_mutability(rel, meta, cfg)
             concepts[pkey] = {
                 "path": p,
                 "rel": rel,
@@ -874,19 +1162,20 @@ def run_audit(args: argparse.Namespace) -> int:
 
     # 2. Freshness
     stale_after_expired: list[dict[str, str]] = []
-    stale_overviews: list[dict[str, Any]] = []
+    stale_hubs: list[dict[str, Any]] = []
     pending_markers: list[dict[str, Any]] = []
 
+    eff_locale = _effective_locale(args.locale, cfg)
     pending_re: re.Pattern[str] | None = None
     if args.stale_pattern:
         pending_re = re.compile(args.stale_pattern, re.IGNORECASE)
-    elif args.locale and args.locale.lower() in LOCALE_PENDING_PATTERNS:
-        pending_re = re.compile(LOCALE_PENDING_PATTERNS[args.locale.lower()], re.IGNORECASE)
+    elif eff_locale and eff_locale in LOCALE_PENDING_PATTERNS:
+        pending_re = re.compile(LOCALE_PENDING_PATTERNS[eff_locale], re.IGNORECASE)
 
     for c in sorted(concepts.values(), key=lambda x: x["rel"]):
         status = c["status"]
-        ctype = c["type"].lower()
-        if status == "deprecated" or "archive" in Path(c["rel"]).parts:
+        mut = c["mutability"]
+        if status == "deprecated":
             continue
 
         sa_raw = c["meta"].get("stale_after")
@@ -895,7 +1184,7 @@ def run_audit(args: argparse.Namespace) -> int:
             if sa_dt is None or now_utc >= sa_dt:
                 stale_after_expired.append({"path": c["rel"], "stale_after": str(sa_raw)})
 
-        if ctype == "track" and c["path"].name == "overview.md":
+        if mut in cfg.stale_hub_classes:
             gen = c["meta"].get("generated")
             gen_at = gen.get("at") if isinstance(gen, dict) else None
             ts_date = _parse_any_date(gen_at) or _parse_any_date(c["meta"].get("timestamp"))
@@ -905,7 +1194,7 @@ def run_audit(args: argparse.Namespace) -> int:
                 except OSError:
                     ts_date = None
             if ts_date is not None and (today - ts_date).days > args.stale_days:
-                stale_overviews.append(
+                stale_hubs.append(
                     {
                         "path": c["rel"],
                         "last_updated": ts_date.isoformat(),
@@ -913,7 +1202,7 @@ def run_audit(args: argparse.Namespace) -> int:
                     }
                 )
 
-        if pending_re is not None and ctype != "tracking":
+        if pending_re is not None and mut not in cfg.pending_skip_classes:
             hits = sum(len(pending_re.findall(ln)) for _, ln in _strip_code_lines(c["body_lines"]))
             if hits > 0:
                 pending_markers.append({"path": c["rel"], "matches": hits})
@@ -921,8 +1210,8 @@ def run_audit(args: argparse.Namespace) -> int:
     freshness = {
         "stale_after_expired_count": len(stale_after_expired),
         "stale_after_expired": stale_after_expired,
-        "stale_overviews_count": len(stale_overviews),
-        "stale_overviews": stale_overviews,
+        "stale_hubs_count": len(stale_hubs),
+        "stale_hubs": stale_hubs,
         "links_to_deprecated_count": len(dedup_ltd),
         "links_to_deprecated": dedup_ltd,
         "pending_markers_enabled": pending_re is not None,
@@ -939,7 +1228,7 @@ def run_audit(args: argparse.Namespace) -> int:
     flat_dirs_over_limit: list[dict[str, Any]] = []
     promotion_candidates: list[dict[str, Any]] = []
     for d_rel, stems in sorted(dir_concepts.items()):
-        if d_rel == "decisions" or TRACKING_SUBDIR_RE.match(d_rel):
+        if any(pat.search(d_rel) for pat in cfg.exempt_flat_dir_patterns):
             continue
         if len(stems) >= args.flat_limit:
             flat_dirs_over_limit.append({"dir": d_rel, "concept_count": len(stems)})
@@ -984,6 +1273,7 @@ def run_audit(args: argparse.Namespace) -> int:
         mutability_counts[mut] = mutability_counts.get(mut, 0) + 1
         if c["status"] == "deprecated":
             continue
+        skip_budget = c["type"].lower() in cfg.skip_budget_types
         is_over = c["lf_bytes"] > args.max_bytes or c["line_count"] > args.max_lines
         entry = {
             "path": c["rel"],
@@ -995,14 +1285,14 @@ def run_audit(args: argparse.Namespace) -> int:
             if is_over:
                 oversized_synthesis_hubs.append(entry)
         elif mut == "evidence":
-            if c["type"].lower() != "tracking" and is_over:
+            if not skip_budget and is_over:
                 large_evidence_docs.append(entry)
         elif mut == "archive-candidate":
             archive_candidates.append({**entry, "over_budget": is_over})
         else:
             if is_over:
                 large_reference_docs.append(entry)
-        if c["type"].lower() != "tracking":
+        if not skip_budget:
             for pi in _detect_preamble_bloat(c["body_lines"]):
                 preamble_bloat.append({"path": c["rel"], **pi})
 
@@ -1102,7 +1392,7 @@ def run_audit(args: argparse.Namespace) -> int:
         )
         print(
             f"[2] Freshness : stale_after_expired={freshness['stale_after_expired_count']}, "
-            f"stale_overviews={freshness['stale_overviews_count']}, "
+            f"stale_hubs={freshness['stale_hubs_count']}, "
             f"links_to_deprecated={freshness['links_to_deprecated_count']}, "
             f"pending_markers={freshness['pending_markers_count'] if freshness['pending_markers_enabled'] else 'off'}"
         )
@@ -1133,25 +1423,38 @@ def run_audit(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _detect_loss_history_mode(bundle_root: Path) -> tuple[str, Path]:
-    """Return ('git', git_top) or ('gitless', desk_root). Never uses git -c."""
-    desk_root = bundle_root if (bundle_root / ".desk").is_dir() else bundle_root.parent
-    mode_file = desk_root / ".desk" / "mode.json"
-    if mode_file.is_file():
+def _check_gitless_marker(cfg: GardenConfig) -> bool:
+    marker = cfg.gitless_marker
+    if marker is None:
+        return False
+    if _is_symlink_or_reparse(marker):
+        raise ConfigError(f"Symlink/reparse point prohibited at gitless_marker: {marker}")
+    if not marker.is_file():
+        return False
+    if marker.suffix.lower() == ".json":
         try:
-            cfg = json.loads(mode_file.read_text(encoding="utf-8"))
-            if (
-                str(cfg.get("mode", "")).lower() == "gitless"
-                or cfg.get("git") is False
-                or cfg.get("gitless") is True
-            ):
-                return "gitless", desk_root
-        except Exception:
-            pass
+            data = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ConfigError(f"Failed to parse JSON gitless_marker {marker}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ConfigError(f"Invalid JSON gitless_marker {marker}: expected object.")
+        return (
+            str(data.get("mode", "")).lower() == "gitless"
+            or data.get("git") is False
+            or data.get("gitless") is True
+        )
+    return True
+
+
+def _detect_loss_history_mode(
+    bundle_root: Path, cfg: GardenConfig, force_gitless: bool = False
+) -> tuple[str, Path]:
+    """Return ('git', git_top) or ('gitless', workspace_root). Never uses git -c."""
+    non_git_ws = cfg.config_path.parent if cfg.config_path is not None else bundle_root
+    if force_gitless or _check_gitless_marker(cfg):
+        return "gitless", non_git_ws
     if shutil.which("git") is None:
-        return "gitless", desk_root
-    if not (desk_root / ".git").exists() and not (bundle_root / ".git").exists():
-        return "gitless", desk_root
+        return "gitless", non_git_ws
     proc = subprocess.run(
         ["git", "-C", str(bundle_root), "rev-parse", "--show-toplevel"],
         capture_output=True,
@@ -1162,7 +1465,7 @@ def _detect_loss_history_mode(bundle_root: Path) -> tuple[str, Path]:
     )
     if proc.returncode == 0 and proc.stdout.strip():
         return "git", Path(proc.stdout.strip()).resolve()
-    return "gitless", desk_root
+    return "gitless", non_git_ws
 
 
 def _git_cat_file_batch(git_root: Path, specs: list[str]) -> dict[str, str]:
@@ -1272,33 +1575,34 @@ def _extract_internal_links_from_doc(
     return links
 
 
-def _extract_money_tokens(text: str) -> set[str]:
+def _extract_money_tokens(text: str, locale: str | None = None) -> set[str]:
     tokens: set[str] = set()
-    masked = text
+    if locale == "ko":
+        masked = text
 
-    def _krw_compound_repl(m: re.Match[str]) -> str:
-        eok = float(m.group(1).replace(",", ""))
-        man = float(m.group(2).replace(",", "")) if m.group(2) else 0.0
-        val = int(round(eok * 100_000_000 + man * 10_000))
-        if val > 0:
-            tokens.add(f"KRW:{val}")
-        return " "
+        def _krw_compound_repl(m: re.Match[str]) -> str:
+            eok = float(m.group(1).replace(",", ""))
+            man = float(m.group(2).replace(",", "")) if m.group(2) else 0.0
+            val = int(round(eok * 100_000_000 + man * 10_000))
+            if val > 0:
+                tokens.add(f"KRW:{val}")
+            return " "
 
-    masked = KRW_COMPOUND_RE.sub(_krw_compound_repl, masked)
+        masked = KRW_COMPOUND_RE.sub(_krw_compound_repl, masked)
 
-    def _krw_man_repl(m: re.Match[str]) -> str:
-        man = float(m.group(1).replace(",", ""))
-        val = int(round(man * 10_000))
-        if val > 0:
-            tokens.add(f"KRW:{val}")
-        return " "
+        def _krw_man_repl(m: re.Match[str]) -> str:
+            man = float(m.group(1).replace(",", ""))
+            val = int(round(man * 10_000))
+            if val > 0:
+                tokens.add(f"KRW:{val}")
+            return " "
 
-    masked = KRW_MAN_RE.sub(_krw_man_repl, masked)
+        masked = KRW_MAN_RE.sub(_krw_man_repl, masked)
 
-    for m in KRW_WON_RE.finditer(masked):
-        val = int(m.group(1).replace(",", ""))
-        if val > 0:
-            tokens.add(f"KRW:{val}")
+        for m in KRW_WON_RE.finditer(masked):
+            val = int(m.group(1).replace(",", ""))
+            if val > 0:
+                tokens.add(f"KRW:{val}")
 
     usd_text = LATEX_MATH_SPAN_RE.sub(" ", text)
     for m in USD_RANGE_RE.finditer(usd_text):
@@ -1321,6 +1625,8 @@ def _extract_anchor_sets(
     virtual_path: Path,
     bundle_root: Path,
     workspace_root: Path,
+    locale: str | None = None,
+    extra_id_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> dict[str, Any]:
     body_text = "\n".join(body_lines)
     non_code_text = "\n".join(ln for _, ln in _strip_code_lines(body_lines, mask_inline=True))
@@ -1334,11 +1640,16 @@ def _extract_anchor_sets(
         meta, body_lines, virtual_path, bundle_root, workspace_root
     )
     footnotes = {m.group(1) for m in FOOTNOTE_REF_RE.finditer(non_code_text)}
-    ids = {m.group(0) for m in PLATFORM_ID_RE.finditer(body_text)}
-    money = _extract_money_tokens(anchor_prose_text)
+    ids = {m.group(0) for m in CORE_ID_RE.finditer(body_text)}
+    for pat in extra_id_patterns:
+        for m in pat.finditer(body_text):
+            ids.add(m.group(0))
+    money = _extract_money_tokens(anchor_prose_text, locale=locale)
     dates = set(ISO_DATE_RE.findall(anchor_prose_text))
     percents = set(PERCENT_RE.findall(anchor_prose_text))
-    neg_count = len(NEGATION_RE.findall(anchor_prose_text))
+    neg_count = len(EN_NEGATION_RE.findall(anchor_prose_text))
+    if locale == "ko":
+        neg_count += len(KO_NEGATION_RE.findall(anchor_prose_text))
     status_val = str((meta or {}).get("status") or "stable").strip().lower()
     return {
         "urls": urls,
@@ -1503,9 +1814,10 @@ def _extract_deleted_blocks(
     return lost_blocks
 
 
-def _resolve_latest_snapshot(desk_root: Path) -> Path | None:
-    backups_root = desk_root / ".desk" / "backups"
-    if not backups_root.is_dir() or _is_symlink_or_reparse(backups_root):
+def _resolve_latest_snapshot(backups_root: Path) -> Path | None:
+    if _is_symlink_or_reparse(backups_root):
+        raise ConfigError(f"Symlink/reparse point prohibited at backup directory: {backups_root}")
+    if not backups_root.is_dir():
         return None
     candidates: list[Path] = []
     try:
@@ -1615,21 +1927,48 @@ def _build_corpus_entries_from_disk(
     return entries
 
 
-def run_loss_check(args: argparse.Namespace, bundle_root: Path) -> int:
+def run_loss_check(args: argparse.Namespace, bundle_root: Path, cfg: GardenConfig) -> int:
     t0 = time.perf_counter()
-    workspace_root = bundle_root if (bundle_root / ".desk").is_dir() else bundle_root.parent
+    eff_locale = _effective_locale(args.locale, cfg)
+    try:
+        history_mode, git_or_ws_root = _detect_loss_history_mode(
+            bundle_root, cfg, force_gitless=bool(args.gitless)
+        )
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    workspace_root = git_or_ws_root
     archive_dir: Path | None = None
     if args.archive_dir is not None:
-        cand = args.archive_dir.expanduser().resolve()
+        raw_arch = args.archive_dir.expanduser()
+        if not raw_arch.is_absolute():
+            raw_arch = Path.cwd().resolve() / raw_arch
+        if _is_symlink_or_reparse(raw_arch):
+            print(f"Error: symlink/reparse point prohibited at --archive-dir: {raw_arch}", file=sys.stderr)
+            return 2
+        cand = raw_arch.resolve(strict=False)
         if cand.is_dir():
             archive_dir = cand
-    else:
-        default_arch = workspace_root / "archive"
-        if default_arch.is_dir() and not _is_symlink_or_reparse(default_arch):
-            archive_dir = default_arch
+    elif cfg.archive_dir is not None and cfg.archive_dir.is_dir() and not _is_symlink_or_reparse(cfg.archive_dir):
+        archive_dir = cfg.archive_dir
+
+    cwd_root = Path.cwd().resolve()
+    backups_root = cfg.backup_dir
+    if args.backup_dir is not None:
+        raw_bdir = args.backup_dir.expanduser()
+        try:
+            if not raw_bdir.is_absolute():
+                _assert_no_symlink_chain(raw_bdir, anchor=cwd_root)
+                raw_bdir = cwd_root / raw_bdir
+            else:
+                _assert_no_symlink_chain(raw_bdir)
+        except ConfigError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        backups_root = raw_bdir.resolve(strict=False)
 
     use_snapshot = args.snapshot is not None
-    history_mode, git_or_desk_root = _detect_loss_history_mode(bundle_root)
     if not use_snapshot and history_mode == "gitless":
         use_snapshot = True
 
@@ -1642,13 +1981,27 @@ def run_loss_check(args: argparse.Namespace, bundle_root: Path) -> int:
     if use_snapshot:
         mode_label = "snapshot"
         if args.snapshot and args.snapshot != "__AUTO__":
-            snap_dir = Path(args.snapshot).expanduser().resolve()
+            raw_snap = Path(args.snapshot).expanduser()
+            try:
+                if not raw_snap.is_absolute():
+                    _assert_no_symlink_chain(raw_snap, anchor=cwd_root)
+                    raw_snap = cwd_root / raw_snap
+                else:
+                    _assert_no_symlink_chain(raw_snap)
+            except ConfigError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
+            snap_dir = raw_snap.resolve(strict=False)
         else:
-            snap_dir = _resolve_latest_snapshot(git_or_desk_root)
+            try:
+                snap_dir = _resolve_latest_snapshot(backups_root)
+            except ConfigError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
             if snap_dir is None:
                 if args.snapshot == "__AUTO__":
                     print(
-                        "Error: no snapshot directory found under .desk/backups/.",
+                        f"Error: no snapshot directory found under {backups_root}.",
                         file=sys.stderr,
                     )
                     return 2
@@ -1684,12 +2037,8 @@ def run_loss_check(args: argparse.Namespace, bundle_root: Path) -> int:
                 changed_items.append((rel, "D", old_text, ""))
         corpus_entries = _build_corpus_entries_from_disk(bundle_root, archive_dir, workspace_root)
     else:
-        git_root = git_or_desk_root
+        git_root = git_or_ws_root
         workspace_root = git_root
-        if args.archive_dir is None:
-            default_arch = git_root / "archive"
-            if default_arch.is_dir() and not _is_symlink_or_reparse(default_arch):
-                archive_dir = default_arch
         try:
             rel_bundle_git = bundle_root.resolve().relative_to(git_root.resolve()).as_posix()
         except ValueError:
@@ -1922,7 +2271,15 @@ def run_loss_check(args: argparse.Namespace, bundle_root: Path) -> int:
             except ValueError:
                 pass
             meta_c, body_c, _ = _split_frontmatter(txt)
-            anchors_c = _extract_anchor_sets(meta_c, body_c, vpath, bundle_root, workspace_root)
+            anchors_c = _extract_anchor_sets(
+                meta_c,
+                body_c,
+                vpath,
+                bundle_root,
+                workspace_root,
+                locale=eff_locale,
+                extra_id_patterns=cfg.extra_id_patterns,
+            )
             plain_c = _plain_text_for_shingles("\n".join(body_c))
             cache.append((key, anchors_c, plain_c, is_idx))
         corpus_cache = cache
@@ -1939,7 +2296,7 @@ def run_loss_check(args: argparse.Namespace, bundle_root: Path) -> int:
         if not old_has_type and not new_has_type:
             continue
 
-        mutability_before = _classify_mutability(rel, old_meta if old_has_type else new_meta)
+        mutability_before = _classify_mutability(rel, old_meta if old_has_type else new_meta, cfg)
         old_bytes = len(old_text.encode("utf-8"))
         new_bytes = len(new_text.encode("utf-8"))
 
@@ -1964,8 +2321,24 @@ def run_loss_check(args: argparse.Namespace, bundle_root: Path) -> int:
                 deleted_body_chunks.extend(chunk_lines)
 
         vpath = bundle_root / rel
-        old_anchors = _extract_anchor_sets(old_meta, old_body_lines, vpath, bundle_root, workspace_root)
-        new_anchors = _extract_anchor_sets(new_meta, new_body_lines, vpath, bundle_root, workspace_root)
+        old_anchors = _extract_anchor_sets(
+            old_meta,
+            old_body_lines,
+            vpath,
+            bundle_root,
+            workspace_root,
+            locale=eff_locale,
+            extra_id_patterns=cfg.extra_id_patterns,
+        )
+        new_anchors = _extract_anchor_sets(
+            new_meta,
+            new_body_lines,
+            vpath,
+            bundle_root,
+            workspace_root,
+            locale=eff_locale,
+            extra_id_patterns=cfg.extra_id_patterns,
+        )
 
         # Always-On Anchor Delta (ALL 4 classes)
         anchor_delta: dict[str, Any] = {
@@ -2231,8 +2604,14 @@ def main() -> int:
         help="Exit 1 when official validate.py reports conformance warnings as well as errors",
     )
     parser.add_argument("--validator", type=Path, default=None, help="Explicit path to official validate.py")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Optional flat .okf-garden.yaml host policy path (resolved from CWD)",
+    )
     parser.add_argument("--stale-days", type=int, default=30)
-    parser.add_argument("--locale", type=str, default=None)
+    parser.add_argument("--locale", type=str, default=None, help="Locale pack (en, ko, or none to disable)")
     parser.add_argument("--stale-pattern", type=str, default=None)
     parser.add_argument("--max-bytes", type=int, default=40960)
     parser.add_argument("--max-lines", type=int, default=650)
@@ -2254,13 +2633,24 @@ def main() -> int:
         nargs="?",
         const="__AUTO__",
         default=None,
-        help="Gitless pre-edit snapshot directory (defaults to latest .desk/backups/YYYYMMDD-HHMMSS)",
+        help="Gitless pre-edit snapshot directory (defaults to latest YYYYMMDD-HHMMSS under backup_dir)",
+    )
+    parser.add_argument(
+        "--backup-dir",
+        type=Path,
+        default=None,
+        help="Optional backup root directory for --snapshot lookup (resolved from CWD; default: <bundle-root>/.okf-backups)",
+    )
+    parser.add_argument(
+        "--gitless",
+        action="store_true",
+        help="Force Gitless snapshot mode for --loss-check",
     )
     parser.add_argument(
         "--archive-dir",
         type=Path,
         default=None,
-        help="Optional external archive directory for union conservation check (defaults to ../archive if present)",
+        help="Optional external archive directory for union conservation check (resolved from CWD)",
     )
     parser.add_argument(
         "--fail-on-evidence-only",

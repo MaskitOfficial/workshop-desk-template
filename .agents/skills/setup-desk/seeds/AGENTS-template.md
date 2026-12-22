@@ -41,7 +41,7 @@
   - `kb/decisions/` (`type: Decision`): 업무 기준 · 전략 · 운영 의사결정 기록 (번복 시 `status: deprecated` + `superseded_by`)
   - `kb/references/` (`type: Reference`): 출처가 검증된 리서치 · 규정 · 기준표 아카이브
 - **Layer 2 데스크 프로파일 (`Evidence` vs. `Synthesis` · 선분리 후압축 · `archive/` 경계)**:
-  - **`evidence` 원천 문서 불변 보호**: `kb/tracking/` 일자 스냅샷 · 녹취 · 감사 등 1차 원천(`evidence`, 또는 `x-desk-mutability: evidence` 표기 문서)은 요약 압축이나 무단 본문 삭제를 금지합니다.
+  - **`evidence` 원천 문서 불변 보호**: `kb/tracking/` 일자 스냅샷 · 녹취 · 감사 등 1차 원천(`evidence`, 또는 `x-garden-mutability: evidence` 표기 문서)은 요약 압축이나 무단 본문 삭제를 금지합니다.
   - **`synthesis` 허브 선분리 후압축 (`Extract-Before-Compress`)**: `kb/tracks/[슬러그]/overview.md`만 미보존 원천 기록을 연결된 세부 노트(Spoke)나 `archive/`에 먼저 분리한 뒤, 상단 날짜 패치(`>`) 적층 없이 고정 **5-섹션**(`Current Status` · `Canonical Links & Metrics` · `Active Workstreams` · `Key Decisions` · `Next Actions`)을 최신 사실 기준으로 덮어써 유지합니다. 대규모 재작성 시 세부 노트로 `Extract`를 기본값으로 적용하고 삭제 전 3줄 일상어 확인을 거칩니다.
   - 일회성 실행 명세 · QA 영수증은 `archive/runs/YYYY-MM/`에 보관하고 핵심 결정 · 결과만 `kb/`에 증류하며, 커진 `kb/log.md`는 `archive/logs/log-YYYY-Q1.md` 형태로 외부 로테이션합니다.
 - 지식함 건강 감사 · 역링크 추적(`--links-to`) · 손실 검증(`--loss-check`) · 다건 이관 · 로그 로테이션은 [`okf-garden`](.agents/skills/okf-garden/SKILL.md)(`audit_okf.py`, `move_okf.py`)의 승인 게이트로 수행합니다.

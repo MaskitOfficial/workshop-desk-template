@@ -59,6 +59,7 @@ COPY_FILE_ALLOWLIST = (
     ".gitattributes",
     ".gitignore",
     ".env.example",
+    ".okf-garden.yaml",
     ".claude/settings.json",
     ".agents/mcp_config.json.example",
     ".codex/config.toml.example",
@@ -333,20 +334,26 @@ def update_target_gitignore(target: Path) -> None:
     gitignore_path = target / ".gitignore"
     existing = gitignore_path.read_text(encoding="utf-8").replace("\r\n", "\n")
     lines = {line.strip() for line in existing.splitlines()}
+    updated = existing
+    if ".okf-backups/" not in lines:
+        sep = "" if updated.endswith("\n") else "\n"
+        updated += f"{sep}\n# OKF garden pre-edit snapshots (Gitless fallback)\n.okf-backups/\n"
     additions: list[str] = []
     if ".claude/skills" not in lines:
         additions.append(".claude/skills")
     if ".claude/skills/" not in lines:
         additions.append(".claude/skills/")
     if additions:
-        sep = "" if existing.endswith("\n") else "\n"
+        sep = "" if updated.endswith("\n") else "\n"
         block = (
             f"{sep}\n"
             "# OS-native live link to .agents/skills (managed by scripts/sync_desk.py)\n"
             + "\n".join(additions)
             + "\n"
         )
-        gitignore_path.write_text(existing + block, encoding="utf-8", newline="\n")
+        updated += block
+    if updated != existing:
+        gitignore_path.write_text(updated, encoding="utf-8", newline="\n")
 
 
 def stamp_seed_template(seed_path: Path, dst_path: Path, replacements: dict[str, str]) -> None:

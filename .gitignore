@@ -31,3 +31,6 @@ desktop.ini
 # Raw sensitive inputs (Read-Only local buffer)
 imports/*
 !imports/.gitkeep
+
+# OKF garden pre-edit snapshots (Gitless fallback)
+.okf-backups/

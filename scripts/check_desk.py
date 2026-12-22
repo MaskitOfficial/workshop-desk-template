@@ -949,6 +949,7 @@ def check_factory_assets(desk_root: Path) -> dict[str, Any]:
         return {"status": "PASS", "mode": "active-desk", "issues": []}
     required = [
         "scripts/provision_desk.py",
+        ".okf-garden.yaml",
         ".agents/skills/setup-desk/SKILL.md",
         ".agents/skills/setup-desk/seeds/AGENTS-template.md",
         ".agents/skills/setup-desk/seeds/README-desk-template.md",

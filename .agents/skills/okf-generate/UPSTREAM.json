@@ -14,7 +14,7 @@
     "SKILL.md": {
       "upstream_path": "skills/okf-generate/SKILL.md",
       "upstream_sha256": "ac0b0105b71b300c2c2a75d36846b0aeeb14630d5c4a2db98cec3563ee98d0af",
-      "vendored_sha256": "0453c81ceaf22e0208d1b820681b0b6653f8619c7f35c264cd6a7117dca62241",
+      "vendored_sha256": "a7aacdc5d9414c439f9811d603c90d1bca06fecac95e4896efb3626cbfa117a3",
       "modified": true
     },
     "references/attested-computations.md": {
@@ -62,7 +62,7 @@
     {
       "id": "P2-first-party-and-evergreen-rewrite",
       "file": "SKILL.md",
-      "summary": "Clarify per SPEC §5 that pure internal first-party working notes may omit sources, and rewrite Git-backed evergreen summary/hub concepts in place (with Gitless .desk/backups/ + explicit approval contract)."
+      "summary": "Clarify per SPEC §5 that pure internal first-party working notes may omit sources, and rewrite Git-backed evergreen summary/hub concepts in place (with Gitless pre-edit backup snapshot + explicit approval contract)."
     },
     {
       "id": "P3-profile-ux-and-garden-delegation",

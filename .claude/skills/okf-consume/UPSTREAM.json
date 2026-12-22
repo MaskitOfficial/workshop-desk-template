@@ -14,7 +14,7 @@
     "SKILL.md": {
       "upstream_path": "skills/okf-consume/SKILL.md",
       "upstream_sha256": "52c247fb545ce0a5441afd6cd45d72410c7a71a0bd12372c9d2c2c23351eba7e",
-      "vendored_sha256": "c648a9239af1f5ef9006ad8d634b6d648bc6993bad7a5518bf4d2ad4195d41e8",
+      "vendored_sha256": "c3b42ac0699e76da717331fc1a2bb762a65040996e98f1a4dc7b62b943660274",
       "modified": true
     },
     "references/trust.md": {
@@ -54,7 +54,7 @@
     {
       "id": "P4-history-and-backlinks",
       "file": "SKILL.md",
-      "summary": "Document bundle-boundary-safe git log / git show history lookup on bundle paths (forbidding external path or rotated-log traversal outside the bundle root per SPEC §6 & §11.2, with .desk/backups/ fallback only in Gitless workspaces) and delegate inbound --links-to queries to okf-garden/scripts/audit_okf.py."
+      "summary": "Document bundle-boundary-safe git log / git show history lookup on bundle paths (forbidding external path or rotated-log traversal outside the bundle root per SPEC §6 & §11.2, with local pre-edit backup fallback such as .okf-backups/ only in Gitless workspaces) and delegate inbound --links-to queries to okf-garden/scripts/audit_okf.py."
     }
   ]
 }
