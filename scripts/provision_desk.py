@@ -7,22 +7,23 @@
 
 Spawns a brand-new sibling workspace (`../<slug>-desk`) from the immutable
 `workshop-desk-template` factory without modifying a single byte inside the
-template directory:
+template directory, using atomic sibling staging & rollback on failure:
 
 1. Copies clean runtime files, Layer 2 `archive/` skeleton, and OKF v0.3 triad +
-   `build-harness` skills (excluding `.git/`, `.env`, `setup-desk/`,
-   `.claude/skills/`, `scripts/provision_desk.py`, and template `AGENTS.md` /
-   `README.md`).
-2. Appends `.claude/skills` and `.claude/skills/` to `<slug>-desk/.gitignore`
-   while keeping `.claude/settings.json` tracked.
+   `build-harness` skills into a temporary sibling staging directory (excluding
+   `.git/`, `.env`, `setup-desk/`, `.claude/skills/`, `scripts/provision_desk.py`,
+   and template `AGENTS.md` / `README.md`).
+2. Appends `.claude/skills` and `.claude/skills/` to `.gitignore` while keeping
+   `.claude/settings.json` tracked.
 3. Stamps personalized `AGENTS.md` and `README.md` from `setup-desk/seeds/`
    and asserts 0 remaining `<PLACEHOLDER>` tokens.
 4. Writes `CLAUDE.md` (`@AGENTS.md\\n`) for cross-OS Git HEAD resilience and
    seeds `kb/` in strict `OKF v0.3` format (`0 error(s), 0 warning(s)`).
-5. Initializes a fresh Git repo on `main` (auto-configuring local `user.name` /
-   `user.email` ONLY if unset globally/locally), creates the initial commit,
-   runs `scripts/sync_desk.py --init --link-strategy <strategy>`, and verifies
-   both `validate.py kb --strict` and `scripts/check_desk.py`.
+5. Initializes a fresh Git repo on `main`, validates `kb/` with
+   `validate.py kb --strict --json` inside staging BEFORE promoting via
+   `os.replace(staging_dir, target)` (deleting staging on any error for zero
+   residue), then runs `scripts/sync_desk.py --init --link-strategy <strategy>`
+   and `scripts/check_desk.py` in the final target path.
 6. Prints a clear Korean Session Switch Handoff Box.
 """
 
@@ -37,6 +38,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 DESK_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*-desk$")
@@ -151,16 +153,100 @@ def normalize_iso_date(raw_date: str | None) -> str:
     return parsed.isoformat()
 
 
-def resolve_uv_binary() -> str:
-    found = shutil.which("uv")
+UV_INSTALL_GUIDE = (
+    "  - Windows (PowerShell): powershell -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\"\n"
+    "  - macOS (Terminal)    : brew install uv  (또는 curl -LsSf https://astral.sh/uv/install.sh | sh)"
+)
+
+UV_PROXY_HINT = (
+    "\n[안내] OKF v0.3 검증기(validate.py)는 최초 1회 `pyyaml==6.0.5` 캐싱을 위해 인터넷 연결이 필요합니다.\n"
+    "       사내 TLS 프록시·보안망 환경이라면 `UV_NATIVE_TLS=1` 또는 `SSL_CERT_FILE=<사내-CA-인증서-경로>`를\n"
+    "       설정한 뒤 다시 시도하세요."
+)
+
+NETWORK_ERROR_MARKERS = (
+    "download",
+    "fetch",
+    "proxy",
+    "tls",
+    "ssl",
+    "certificate",
+    "connect",
+    "resolve",
+    "timeout",
+    "pyyaml",
+    "tunnel",
+)
+
+
+def is_junction(path: Path) -> bool:
+    if hasattr(os.path, "isjunction"):
+        return os.path.isjunction(path)
+    if os.name != "nt":
+        return False
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if hasattr(stat, "IO_REPARSE_TAG_MOUNT_POINT") and hasattr(st, "st_reparse_tag"):
+        return st.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    attrs = getattr(st, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(attrs & reparse_flag) and not path.is_symlink()
+
+
+def rmtree_force(path: Path) -> None:
+    if not path.exists() and not path.is_symlink() and not is_junction(path):
+        return
+    if path.is_symlink():
+        if os.name == "nt":
+            try:
+                os.rmdir(path)
+            except OSError:
+                path.unlink()
+        else:
+            path.unlink()
+        return
+    if is_junction(path):
+        os.rmdir(path)
+        return
+    if not path.is_dir():
+        try:
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
+        path.unlink()
+        return
+
+    claude_skills = path / ".claude" / "skills"
+    if claude_skills.is_symlink() or is_junction(claude_skills):
+        rmtree_force(claude_skills)
+
+    def _handle_readonly(func, p, exc_info):
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
+        func(p)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_handle_readonly)
+    else:
+        shutil.rmtree(path, onerror=_handle_readonly)
+
+
+def resolve_uv_binary() -> str | None:
+    found = shutil.which("uv") or (shutil.which("uv.exe") if os.name == "nt" else None)
     if found:
         return found
     candidates: list[Path] = []
     if os.name == "nt":
         user_profile = os.environ.get("USERPROFILE", "")
+        localappdata = os.environ.get("LOCALAPPDATA", "")
         for base in (
             Path(user_profile) / ".local" / "bin",
             Path(user_profile) / ".cargo" / "bin",
+            Path(localappdata) / "uv",
         ):
             for ext in (".exe", ".cmd", ""):
                 candidates.append(base / f"uv{ext}")
@@ -176,7 +262,7 @@ def resolve_uv_binary() -> str:
     for cand in candidates:
         if cand.is_file() and (os.name == "nt" or os.access(cand, os.X_OK)):
             return str(cand)
-    return "uv"
+    return None
 
 
 def run_cmd(
@@ -186,17 +272,20 @@ def run_cmd(
 ) -> tuple[int, str, str]:
     effective_env = dict(os.environ if env is None else env)
     effective_env["PYTHONDONTWRITEBYTECODE"] = "1"
-    proc = subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        env=effective_env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    return proc.returncode, proc.stdout, proc.stderr
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            env=effective_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+    except FileNotFoundError:
+        return 127, "", f"Command not found: {cmd[0]}"
 
 
 def copy_clean_file(src: Path, dst: Path, rel_posix: str) -> None:
@@ -610,6 +699,7 @@ def main() -> int:
         )
         return 1
 
+    existed_empty_target = False
     if target.exists() or target.is_symlink():
         if target.is_symlink() or not target.is_dir():
             print(f"[FAIL] 대상 경로에 이미 파일 또는 링크가 존재합니다: {target}", file=sys.stderr)
@@ -617,6 +707,16 @@ def main() -> int:
         if any(target.iterdir()):
             print(f"[FAIL] 대상 폴더가 이미 존재하며 비어 있지 않습니다: {target}", file=sys.stderr)
             return 1
+        existed_empty_target = True
+
+    uv_bin = resolve_uv_binary()
+    if uv_bin is None:
+        print(
+            "[FAIL] `uv` 실행 파일을 찾을 수 없습니다. 아래 명령으로 `uv`를 설치한 뒤 터미널을 다시 열어 재시도하세요:\n"
+            f"{UV_INSTALL_GUIDE}",
+            file=sys.stderr,
+        )
+        return 1
 
     # Step 2: Non-fatal Cloud-Sync path warning
     lowered_target = str(target).replace("\\", "/").lower()
@@ -628,16 +728,20 @@ def main() -> int:
             f"       Git 잠금 충돌 및 로컬 파일 자동 업로드 방지를 위해 추후 로컬 전용 경로({recommended}) 사용을 권장합니다."
         )
 
-    try:
-        # Step 3: Create target & copy clean runtime allowlist
-        target.mkdir(parents=True, exist_ok=True)
-        for rel_file in COPY_FILE_ALLOWLIST:
-            copy_clean_file(template_root / rel_file, target / rel_file, rel_file)
-        for rel_dir in COPY_DIR_ALLOWLIST:
-            copy_clean_dir(template_root, target, rel_dir)
+    parent_dir.mkdir(parents=True, exist_ok=True)
+    staging_dir = parent_dir / f".{desk_slug}.staging-{uuid.uuid4().hex[:8]}"
+    promoted = False
 
-        # Step 4: Ignore .claude/skills in target/.gitignore while keeping .claude/settings.json tracked
-        update_target_gitignore(target)
+    try:
+        # Step 3: Build clean workspace inside sibling staging directory
+        staging_dir.mkdir(parents=True, exist_ok=False)
+        for rel_file in COPY_FILE_ALLOWLIST:
+            copy_clean_file(template_root / rel_file, staging_dir / rel_file, rel_file)
+        for rel_dir in COPY_DIR_ALLOWLIST:
+            copy_clean_dir(template_root, staging_dir, rel_dir)
+
+        # Step 4: Ignore .claude/skills in staging/.gitignore while keeping .claude/settings.json tracked
+        update_target_gitignore(staging_dir)
 
         # Step 5 & 6: Stamp AGENTS.md & README.md
         replacements = {
@@ -647,15 +751,15 @@ def main() -> int:
             "<PRIMARY_WORKFLOWS>": escape_markdown_table_cell(workflows),
             "<TOOLS_AND_OUTPUTS>": escape_markdown_table_cell(outputs),
         }
-        stamp_seed_template(seeds_dir / "AGENTS-template.md", target / "AGENTS.md", replacements)
-        stamp_seed_template(seeds_dir / "README-desk-template.md", target / "README.md", replacements)
+        stamp_seed_template(seeds_dir / "AGENTS-template.md", staging_dir / "AGENTS.md", replacements)
+        stamp_seed_template(seeds_dir / "README-desk-template.md", staging_dir / "README.md", replacements)
 
         # Step 7: Write CLAUDE.md ("@AGENTS.md\n") for initial Git commit
-        (target / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8", newline="\n")
+        (staging_dir / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8", newline="\n")
 
         # Step 8: Seed strict OKF v0.3 kb/
         seed_okf_kb(
-            target=target,
+            target=staging_dir,
             desk_slug=desk_slug,
             owner=owner,
             role=role,
@@ -667,10 +771,54 @@ def main() -> int:
             iso_date=iso_date,
         )
 
-        # Step 9: Fresh Git init + initial commit
-        init_git_repo_and_commit(target, desk_slug, owner)
+        # Step 9: Fresh Git init + initial commit inside staging
+        init_git_repo_and_commit(staging_dir, desk_slug, owner)
 
-        # Step 10: Run sync_desk.py --init --link-strategy <strategy> inside target
+        # Step 10: Validate OKF v0.3 kb/ (0 errors, 0 warnings) inside staging BEFORE promoting
+        okf_rc, okf_out, okf_err = run_cmd(
+            [
+                uv_bin,
+                "run",
+                "--script",
+                str(staging_dir / ".agents" / "skills" / "okf-generate" / "scripts" / "validate.py"),
+                "kb",
+                "--strict",
+                "--json",
+            ],
+            staging_dir,
+        )
+        combined_err = (okf_err or okf_out).strip()
+        needs_proxy_hint = okf_rc in {2, 127} or any(
+            marker in combined_err.lower() for marker in NETWORK_ERROR_MARKERS
+        )
+        try:
+            okf_parsed = json.loads(okf_out)
+        except json.JSONDecodeError as exc:
+            hint = UV_PROXY_HINT if (needs_proxy_hint or okf_rc != 0) else ""
+            raise RuntimeError(
+                f"validate.py kb --strict --json 출력 파싱 실패 (exit {okf_rc}): {combined_err}{hint}"
+            ) from exc
+        okf_errors = int(okf_parsed.get("errors", 0))
+        okf_warnings = int(okf_parsed.get("warnings", 0))
+        okf_info = int(okf_parsed.get("info", 0))
+        print(
+            f"[OKF v0.3] validate.py kb --strict: {okf_errors} error(s), "
+            f"{okf_warnings} warning(s), {okf_info} info"
+        )
+        if okf_rc != 0 or okf_errors != 0 or okf_warnings != 0:
+            hint = UV_PROXY_HINT if needs_proxy_hint else ""
+            raise RuntimeError(
+                f"validate.py kb --strict 검증 실패 (exit {okf_rc}, errors={okf_errors}, warnings={okf_warnings}): "
+                f"{combined_err}{hint}"
+            )
+
+        # Step 11: Atomically promote staging -> target
+        if existed_empty_target and target.is_dir() and not any(target.iterdir()):
+            target.rmdir()
+        os.replace(staging_dir, target)
+        promoted = True
+
+        # Step 12: Run sync_desk.py --init (OS-native links bound to final path) & check_desk.py inside target
         sync_rc, sync_out, sync_err = run_cmd(
             [
                 sys.executable,
@@ -686,39 +834,6 @@ def main() -> int:
         if sync_rc != 0:
             raise RuntimeError(f"sync_desk.py --init 실패 (exit {sync_rc}): {sync_err.strip()}")
 
-        # Step 11: Validate OKF v0.3 kb/ (0 errors, 0 warnings) and check_desk.py
-        uv_bin = resolve_uv_binary()
-        okf_rc, okf_out, okf_err = run_cmd(
-            [
-                uv_bin,
-                "run",
-                "--script",
-                str(target / ".agents" / "skills" / "okf-generate" / "scripts" / "validate.py"),
-                "kb",
-                "--strict",
-                "--json",
-            ],
-            target,
-        )
-        try:
-            okf_parsed = json.loads(okf_out)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(
-                f"validate.py kb --strict --json 출력 파싱 실패 (exit {okf_rc}): {(okf_err or okf_out).strip()}"
-            ) from exc
-        okf_errors = int(okf_parsed.get("errors", 0))
-        okf_warnings = int(okf_parsed.get("warnings", 0))
-        okf_info = int(okf_parsed.get("info", 0))
-        print(
-            f"[OKF v0.3] validate.py kb --strict: {okf_errors} error(s), "
-            f"{okf_warnings} warning(s), {okf_info} info"
-        )
-        if okf_rc != 0 or okf_errors != 0 or okf_warnings != 0:
-            raise RuntimeError(
-                f"validate.py kb --strict 검증 실패 (exit {okf_rc}, errors={okf_errors}, warnings={okf_warnings}): "
-                f"{(okf_err or okf_out).strip()}"
-            )
-
         chk_rc, chk_out, chk_err = run_cmd(
             [sys.executable, str(target / "scripts" / "check_desk.py")],
             target,
@@ -729,10 +844,25 @@ def main() -> int:
             raise RuntimeError(f"check_desk.py 검증 실패 (exit {chk_rc}): {(chk_err or chk_out).strip()}")
 
     except Exception as exc:
+        if not promoted:
+            if staging_dir.exists() or staging_dir.is_symlink() or is_junction(staging_dir):
+                try:
+                    rmtree_force(staging_dir)
+                except OSError as cleanup_exc:
+                    print(f"[WARN] 스테이징 폴더 정리 실패 ({staging_dir}): {cleanup_exc}", file=sys.stderr)
+        else:
+            if target.exists() or target.is_symlink() or is_junction(target):
+                try:
+                    rmtree_force(target)
+                    if existed_empty_target:
+                        target.mkdir(parents=True, exist_ok=True)
+                    print(f"[ROLLBACK] 승격 후 검증 실패로 미완성 폴더를 롤백 정리했습니다: {target}", file=sys.stderr)
+                except OSError as cleanup_exc:
+                    print(f"[WARN] 롤백 정리 실패 ({target}): {cleanup_exc}", file=sys.stderr)
         print(f"[FAIL] 작업장 프로비저닝 중 오류가 발생했습니다: {exc}", file=sys.stderr)
         return 1
 
-    # Step 12: Print Korean Session Switch Handoff Box
+    # Step 13: Print Korean Session Switch Handoff Box
     print_handoff_box(target, template_root, desk_slug, iso_date, track_slug)
     return 0
 

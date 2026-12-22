@@ -336,9 +336,90 @@ jobs:
                   assert mirrored_skill.is_file(), "Live skill was not immediately visible via .claude/skills"
                   assert mirrored_skill.read_text(encoding="utf-8") == live_content
                   rmtree_force(live_skill_dir)
+
+                  # Atomic staging rollback regression checks (invalid --date + cold-cache proxy failure)
+                  bad_date_proc = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          "scripts/provision_desk.py",
+                          "--slug",
+                          "rollback-date",
+                          "--date",
+                          "2026-99-99",
+                          "--owner",
+                          "김민수",
+                          "--role",
+                          "재무 · 인사 · 경영지원",
+                          "--workflows",
+                          "정산",
+                          "--outputs",
+                          "대사표",
+                          "--track-slug",
+                          "t1",
+                          "--track-title",
+                          "T1",
+                          "--track-summary",
+                          "Summary",
+                      ],
+                      cwd=factory_clone,
+                      expect_ok=False,
+                  )
+                  assert bad_date_proc.returncode != 0, "Invalid --date must fail"
+                  assert not (maskit_dir / "rollback-date-desk").exists(), "Target created on invalid --date"
+                  assert not list(maskit_dir.glob(".rollback-date-desk.staging-*")), "Staging residue on invalid --date"
+
+                  cold_uv_cache = e2e_root / "cold-uv-cache"
+                  cold_uv_cache.mkdir(parents=True, exist_ok=True)
+                  env_broken_proxy = {
+                      k: v
+                      for k, v in os.environ.items()
+                      if k.lower() not in {"no_proxy", "all_proxy"}
+                  }
+                  env_broken_proxy["UV_CACHE_DIR"] = str(cold_uv_cache)
+                  env_broken_proxy["HTTPS_PROXY"] = "http://127.0.0.1:1"
+                  env_broken_proxy["HTTP_PROXY"] = "http://127.0.0.1:1"
+                  env_broken_proxy["https_proxy"] = "http://127.0.0.1:1"
+                  env_broken_proxy["http_proxy"] = "http://127.0.0.1:1"
+                  net_fail_proc = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          "scripts/provision_desk.py",
+                          "--slug",
+                          "rollback-net",
+                          "--owner",
+                          "김민수",
+                          "--role",
+                          "재무 · 인사 · 경영지원",
+                          "--workflows",
+                          "정산",
+                          "--outputs",
+                          "대사표",
+                          "--track-slug",
+                          "t1",
+                          "--track-title",
+                          "T1",
+                          "--track-summary",
+                          "Summary",
+                      ],
+                      cwd=factory_clone,
+                      env=env_broken_proxy,
+                      expect_ok=False,
+                  )
+                  assert net_fail_proc.returncode != 0, "Broken proxy cold-cache provision must fail"
+                  combined_fail = net_fail_proc.stderr + net_fail_proc.stdout
+                  assert "UV_NATIVE_TLS=1" in combined_fail and "SSL_CERT_FILE" in combined_fail, combined_fail
+                  assert not (maskit_dir / "rollback-net-desk").exists(), "Rollback failed: target desk exists"
+                  assert not list(maskit_dir.glob(".rollback-net-desk.staging-*")), (
+                      "Rollback failed: staging directory left behind"
+                  )
+                  assert run([GIT_BIN, "status", "--porcelain"], cwd=factory_clone).stdout.strip() == ""
                   print(
                       "[E2E 2/9 PASS] Factory untouched, minsu-desk 4 core skills + archive/, "
-                      "OKF v0.3 strict PASS, audit/diagnose PASS, HEAD:CLAUDE.md & live link OK"
+                      "OKF v0.3 strict PASS, audit/diagnose PASS, HEAD:CLAUDE.md, live link & atomic rollback OK"
                   )
 
                   # 3. Spawn winfb-desk (--link-strategy windows-fallback) + NTFS/Hardlink/Auto-Heal/Rollback/Conflict
@@ -555,6 +636,17 @@ jobs:
                   )
                   val_multi_data = json.loads(val_multi.stdout)
                   assert val_multi_data["errors"] == 0 and val_multi_data["warnings"] == 0, val_multi_data
+
+                  # Verify check_desk.py passes and filters [INFO ...] bullets when an info finding (I203) is present
+                  info_doc = multiline_doc.replace(
+                      'x-keywords: [alpha, "beta, gamma", \'delta\']',
+                      'x-keywords: [alpha, "beta, gamma", \'delta\']\nlegacy_note: "info-filter-check"',
+                  )
+                  multi_path.write_text(info_doc, encoding="utf-8", newline="\n")
+                  info_chk = run([UV_BIN, "run", "--script", "scripts/check_desk.py"], cwd=minsu_desk)
+                  assert "1 info" in info_chk.stdout, info_chk.stdout
+                  assert "[INFO" not in info_chk.stdout, info_chk.stdout
+                  multi_path.write_text(multiline_doc, encoding="utf-8", newline="\n")
 
                   search_multi = run(
                       [

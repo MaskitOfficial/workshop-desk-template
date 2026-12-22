@@ -982,9 +982,11 @@ def run_pre_commit_checks(desk_root: Path) -> dict[str, Any]:
         if okf_r["status"] != "PASS":
             issues.append(f"OKF validation failed ({okf_r['detail']})")
             for finding in okf_r.get("findings", []):
-                level = str(finding.get("level", "")).upper()
+                level_raw = str(finding.get("level", "")).strip()
+                if level_raw.lower() == "info":
+                    continue
                 code = str(finding.get("code", "")).strip()
-                tag = f"{level} {code}".strip()
+                tag = f"{level_raw.upper()} {code}".strip()
                 issues.append(f"  - [{tag}] {finding.get('path')}: {finding.get('message')}")
 
     return {
@@ -1070,9 +1072,11 @@ def print_full_report(report: dict[str, Any]) -> None:
     okf = report["okf_bundle"]
     print(f"[7] OKF v0.3 Bundle (kb/)      : {okf['status']} ({okf['detail']})")
     for finding in okf.get("findings", []):
-        level = str(finding.get("level", "")).upper()
+        level_raw = str(finding.get("level", "")).strip()
+        if level_raw.lower() == "info":
+            continue
         code = str(finding.get("code", "")).strip()
-        tag = f"{level} {code}".strip()
+        tag = f"{level_raw.upper()} {code}".strip()
         print(f"    - [{tag}] {finding.get('path')}: {finding.get('message')}")
 
     print("----------------------------------------------------------")
