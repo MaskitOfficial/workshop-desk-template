@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyyaml==6.0.5"]
+# dependencies = ["pyyaml>=6.0,<7"]
 # ///
 """Atomic 2-phase OKF v0.3 concept relocation, SPEC §5.4 deprecation stub creation, and external log rotation."""
 

@@ -29,7 +29,7 @@ This specification defines the 4 physical invariants wired and deterministically
 - **Skill Manifest Contract**:
   - Every subdirectory `<skill-name>` under `.agents/skills/` MUST contain a regular LF `SKILL.md` with YAML frontmatter where:
     - `name` equals `<skill-name>` and matches `^[a-z0-9]+(?:-[a-z0-9]+)*$` (`<= 64` chars).
-    - `description` is non-empty and written in concise English (no Hangul/CJK characters; standard English punctuation such as em-dashes and smart quotes is allowed), parsed strictly via `pyyaml==6.0.5` (`yaml.safe_load()`).
+    - `description` is non-empty and written in concise English (no Hangul/CJK characters; standard English punctuation such as em-dashes and smart quotes is allowed), parsed strictly via PyYAML (`yaml.safe_load()`).
 - **No Vendor-Locked Agent Files**:
   - `.claude/agents/*.md` files are invisible to Codex and Antigravity and often pin legacy vendor models. Migrate their workflow rules into `.agents/skills/` and retire `.claude/agents/*.md` (`--retire-claude-agents` moves them safely to `.git/harness-backup/claude-agents/`).
 

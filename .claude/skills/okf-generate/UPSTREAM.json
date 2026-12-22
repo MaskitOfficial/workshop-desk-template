@@ -14,7 +14,7 @@
     "SKILL.md": {
       "upstream_path": "skills/okf-generate/SKILL.md",
       "upstream_sha256": "ac0b0105b71b300c2c2a75d36846b0aeeb14630d5c4a2db98cec3563ee98d0af",
-      "vendored_sha256": "a7aacdc5d9414c439f9811d603c90d1bca06fecac95e4896efb3626cbfa117a3",
+      "vendored_sha256": "bd14e5c6c59520a45b6d19f3844869026860a88e1300bd0111619e69350806b0",
       "modified": true
     },
     "references/attested-computations.md": {
@@ -44,7 +44,7 @@
     "scripts/validate.py": {
       "upstream_path": "skills/okf-generate/scripts/validate.py",
       "upstream_sha256": "7f92df7d6a2118a5b7e5c388aa97de48f6ad31b942abc9e2fc7d344830661f49",
-      "vendored_sha256": "0e8f7b2149001be2e0bb163931ba75c6628e12c7f12421067edcc39b62dfeb2f",
+      "vendored_sha256": "ad1f3a92f62163a929c6c19f45524a323b2647062e0b79e6034430f5f531ce19",
       "modified": true
     }
   },
@@ -52,12 +52,12 @@
     {
       "id": "P0-pep723",
       "file": "scripts/validate.py",
-      "summary": "Insert 4-line PEP 723 metadata block (# requires-python = '>=3.11', # dependencies = ['pyyaml==6.0.5']) after shebang with 0 logic lines changed; locked via uv lock --script (scripts/validate.py.lock)."
+      "summary": "Insert 4-line PEP 723 metadata block (# requires-python = '>=3.11', # dependencies = ['pyyaml>=6.0,<7']) after shebang with 0 logic lines changed; locked via uv lock --script (scripts/validate.py.lock)."
     },
     {
       "id": "P1-uv-fail-closed",
       "file": "SKILL.md",
-      "summary": "Use uv run --script with lockfile-pinned pyyaml==6.0.5 (Fail-Closed) and document corporate TLS proxy (UV_NATIVE_TLS=1/SSL_CERT_FILE)."
+      "summary": "Use uv run --script with lockfile-pinned PyYAML (Fail-Closed) and document corporate TLS proxy (UV_NATIVE_TLS=1/SSL_CERT_FILE)."
     },
     {
       "id": "P2-first-party-and-evergreen-rewrite",

@@ -94,7 +94,7 @@ Do this step only when you have a sanctioned computation (rule 5).
 
 ### 8. Validate
 
-1. Run the official validator via `uv` (uses the lockfile-pinned `pyyaml==6.0.5` environment, Fail-Closed if unavailable):
+1. Run the official validator via `uv` (uses the lockfile-pinned PyYAML environment, Fail-Closed if unavailable):
 
    ```bash
    uv run --script <skill-dir>/scripts/validate.py <bundle-root> --strict

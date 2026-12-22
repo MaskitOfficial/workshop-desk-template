@@ -3,7 +3,7 @@ revision = 5
 requires-python = ">=3.11"
 
 [manifest]
-requirements = [{ name = "pyyaml", specifier = "==6.0.5" }]
+requirements = [{ name = "pyyaml", specifier = ">=6.0,<7" }]
 
 [[package]]
 name = "pyyaml"

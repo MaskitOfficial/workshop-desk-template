@@ -13,7 +13,7 @@ All host-specific conventions (filename globs, directory prefixes, archive paths
 
 ## 1. Core Boundaries & Safety Invariants
 
-- **Official Conformance SSoT**: Never re-implement OKF conformance validation. `scripts/audit_okf.py` and `scripts/move_okf.py` always delegate conformance checks to `okf-generate/scripts/validate.py <bundle-root> --json` (pinned `pyyaml==6.0.5` via `uv lock --script`, Fail-Closed).
+- **Official Conformance SSoT**: Never re-implement OKF conformance validation. `scripts/audit_okf.py` and `scripts/move_okf.py` always delegate conformance checks to `okf-generate/scripts/validate.py <bundle-root> --json` (lockfile-pinned PyYAML via `uv lock --script`, Fail-Closed).
 - **Dry-Run by Default**: `scripts/move_okf.py` always runs in dry-run mode unless `--apply` is explicitly supplied.
 - **Hard Human Approval Gate**: Never execute batch relocations, destructive hub rewrites, or log rotations silently. Present a concise cleanup plan plus dry-run output and wait for explicit approval unless the user already authorized the exact batch upfront.
 - **Lossless History Protection & Bundle Boundary Safety**:

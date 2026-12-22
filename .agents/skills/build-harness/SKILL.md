@@ -35,7 +35,7 @@ Use this standalone skill to establish, normalize, or audit a dedicated executio
 1. **Confirm Scope**:
    - Do NOT spawn a separate workspace for single-file prototypes, routine in-place document analysis, knowledge bundle curation, or lightweight local helper skills.
 2. **Run Read-Only Diagnosis (`0-byte` mutation asserted)**:
-   - *(Runtime)* Run `verify_harness.py` via `uv run --script` (PEP 723 `pyyaml==6.0.5` SHA-256 lockfile, zero outbound data exfiltration).
+   - *(Runtime)* Run `verify_harness.py` via `uv run --script` (PEP 723 PyYAML SHA-256 lockfile, zero outbound data exfiltration).
    - *(Codex Sandbox Note)* When running inside OpenAI Codex CLI's default `workspace-write` sandbox from another directory, writing to a sibling directory (`../<slug>`) requires launching Codex with `codex --add-dir ..` or approving parent-directory write escalation.
    ```bash
    # Standalone diagnosis

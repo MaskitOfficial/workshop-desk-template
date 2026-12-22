@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyyaml==6.0.5"]
+# dependencies = ["pyyaml>=6.0,<7"]
 # ///
 """Cross-OS Tri-Agent Sub-Workspace Harness Diagnoser, Wirer & Verifier.
 
-PEP 723 Python 3.11+ script (pyyaml==6.0.5 SHA-256 lockfile), zero outbound data exfiltration (local-only, zero-bias).
+PEP 723 Python 3.11+ script (pyyaml>=6.0,<7 SHA-256 lockfile), zero outbound data exfiltration (local-only, zero-bias).
 
 Modes:
   --diagnose <dir>  100% read-only inspection (0-byte mutation asserted).

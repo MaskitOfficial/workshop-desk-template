@@ -160,7 +160,7 @@ UV_INSTALL_GUIDE = (
 )
 
 UV_PROXY_HINT = (
-    "\n[안내] OKF v0.3 검증기(validate.py)는 최초 1회 `pyyaml==6.0.5` 캐싱을 위해 인터넷 연결이 필요합니다.\n"
+    "\n[안내] OKF v0.3 검증기(validate.py)는 최초 1회 `PyYAML` 캐싱을 위해 인터넷 연결이 필요합니다.\n"
     "       사내 TLS 프록시·보안망 환경이라면 `UV_NATIVE_TLS=1` 또는 `SSL_CERT_FILE=<사내-CA-인증서-경로>`를\n"
     "       설정한 뒤 다시 시도하세요."
 )

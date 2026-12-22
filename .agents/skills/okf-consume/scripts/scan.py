@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyyaml==6.0.5"]
+# dependencies = ["pyyaml>=6.0,<7"]
 # ///
 # Copyright 2026 Google LLC
 #
