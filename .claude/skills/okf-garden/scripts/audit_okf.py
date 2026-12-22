@@ -3,21 +3,25 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyyaml==6.0.5"]
 # ///
-"""OKF v0.3 bundle health audit and inbound backlink tracer.
+"""OKF v0.3 bundle health audit, inbound backlink tracer, and Rewrite Loss-Check engine.
 
 Delegates standard OKF v0.3 conformance checks to okf-generate/scripts/validate.py
-and layers advisory 4-axis gardening diagnostics plus inbound backlink lookup
-(--links-to) using PyYAML.
+and layers advisory 4-axis gardening diagnostics, 4-class mutability budgets,
+inbound backlink lookup (--links-to), and deterministic Rewrite Loss-Check
+(--loss-check) using PyYAML.
 """
 
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import time
 import unicodedata
 import urllib.parse
 from datetime import date, datetime, timezone
@@ -54,6 +58,67 @@ LOCALE_PENDING_PATTERNS = {
         r"\ub300\uae30\s*\uc911|\ucd94\ud6c4\s*\ud655\uc815|\bTBD\b|\bTODO\b)"
     ),
 }
+
+VALID_MUTABILITY_CLASSES = ("archive-candidate", "synthesis", "evidence", "reference")
+
+# Rewrite Loss-Check constants (K1-3)
+EXT_URL_RE = re.compile(r"https?://[^\s<>\"'`\)\]]+")
+EPHEMERAL_URL_RE = re.compile(
+    r"(?:/actions/runs/\d+|/pull/\d+|/issues/\d+|"
+    r"^https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:/|$)|"
+    r"^https?://(?:[^/]*\.)?example\.(?:com|org|net)(?::\d+)?(?:/|$))",
+    re.IGNORECASE,
+)
+FOOTNOTE_REF_RE = re.compile(r"\[\^([A-Za-z0-9_-]+)\]")
+FOOTNOTE_DEF_LINE_RE = re.compile(r"^\s*\[\^([A-Za-z0-9_-]+)\]:.*$", re.MULTILINE)
+ISO_DATE_RE = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
+PERCENT_RE = re.compile(r"\b\d+(?:\.\d+)?%")
+PLATFORM_ID_RE = re.compile(
+    r"(?:\bR\d{2}[A-Z]{2}\d{6,}\b|"
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|"
+    r"\b[0-9a-f]{32}\b|"
+    r"\b(?=[0-9A-Z]*\d)[CDFGU][0-9A-Z]{8,12}\b|"
+    r"\bp1\d{15}\b)"
+)
+NEGATION_RE = re.compile(
+    r"(?:\uc54a|\uc544\ub2c8|\ubbf8\ud655\uc778|\ubbf8\uc815|\ubd88\uac00|\uae08\uc9c0|"
+    r"\bno\b|\bnot\b|\bnever\b|\bprohibited\b)",
+    re.IGNORECASE,
+)
+KRW_COMPOUND_RE = re.compile(
+    r"(?<!\d)(\d[\d,]*(?:\.\d+)?)\s*\uc5b5(?:\s*(\d[\d,]*(?:\.\d+)?)\s*\ub9cc)?\s*\uc6d0?"
+)
+KRW_MAN_RE = re.compile(r"(?<!\d)(\d[\d,]*(?:\.\d+)?)\s*\ub9cc\s*\uc6d0")
+KRW_WON_RE = re.compile(r"(?<!\d)(\d{1,3}(?:,\d{3})+|\d{5,})\s*\uc6d0")
+USD_RANGE_RE = re.compile(r"\$\s*(\d[\d,]*(?:\.\d+)?)(?:\s*[~\-–—]\s*\$?\s*(\d[\d,]*(?:\.\d+)?))?")
+USD_CODE_RE = re.compile(r"\bUSD\s*(\d[\d,]*(?:\.\d+)?)", re.IGNORECASE)
+HEADING_H23_RE = re.compile(r"^(#{2,3})\s+(.*)$")
+SHINGLE_STRIP_MD_RE = re.compile(r"[#*_`>|~]+")
+SNAPSHOT_DIR_RE = re.compile(r"^\d{8}-\d{6}(?:-\d+)?$")
+
+
+def _classify_mutability(rel_from_bundle: str, meta: dict[str, Any] | None) -> str:
+    """Classify a concept into one of 4 exhaustive classes.
+
+    Explicit x-desk-mutability wins -> deterministic fallback precedence:
+    archive-candidate -> synthesis -> evidence -> reference (explicit default).
+    """
+    if isinstance(meta, dict):
+        raw_mut = meta.get("x-desk-mutability")
+        if isinstance(raw_mut, str):
+            norm = raw_mut.strip().lower()
+            if norm in VALID_MUTABILITY_CLASSES:
+                return norm
+    rel_posix = _nfc(rel_from_bundle).lstrip("/")
+    name = Path(rel_posix).name.lower()
+    if name.endswith("-goal-spec.md"):
+        return "archive-candidate"
+    if name == "overview.md":
+        return "synthesis"
+    ctype = str((meta or {}).get("type") or "").strip().lower()
+    if rel_posix.startswith("tracking/") or ctype in {"evidence", "transcript"}:
+        return "evidence"
+    return "reference"
 
 
 def _nfc(text: str) -> str:
@@ -617,6 +682,9 @@ def run_audit(args: argparse.Namespace) -> int:
     if args.links_to:
         return run_links_to(bundle_root, args.links_to, args.as_json)
 
+    if args.loss_check:
+        return run_loss_check(args, bundle_root)
+
     validator = _find_validator(args.validator)
     if validator is None:
         print("Error: official okf-generate/scripts/validate.py not found (pass --validator).", file=sys.stderr)
@@ -691,6 +759,7 @@ def run_audit(args: argparse.Namespace) -> int:
             }
         elif meta and str(meta.get("type") or "").strip():
             status = str(meta.get("status") or "stable").strip().lower()
+            mutability = _classify_mutability(rel, meta)
             concepts[pkey] = {
                 "path": p,
                 "rel": rel,
@@ -700,6 +769,7 @@ def run_audit(args: argparse.Namespace) -> int:
                 "line_count": len(lf_lines),
                 "status": status,
                 "type": str(meta.get("type") or "").strip(),
+                "mutability": mutability,
             }
             if status == "deprecated":
                 deprecated_keys.add(pkey)
@@ -888,31 +958,65 @@ def run_audit(args: argparse.Namespace) -> int:
         "promotion_candidates": promotion_candidates,
     }
 
-    # 4. Budgets
-    oversized_docs: list[dict[str, Any]] = []
+    # 4. Budgets (Role-Aware 4-Class Mutability Partition)
+    mutability_counts: dict[str, int] = {k: 0 for k in VALID_MUTABILITY_CLASSES}
+    oversized_synthesis_hubs: list[dict[str, Any]] = []
+    large_evidence_docs: list[dict[str, Any]] = []
+    large_reference_docs: list[dict[str, Any]] = []
+    archive_candidates: list[dict[str, Any]] = []
     preamble_bloat: list[dict[str, Any]] = []
+
     for c in sorted(concepts.values(), key=lambda x: x["rel"]):
-        if c["status"] == "deprecated" or c["type"].lower() == "tracking":
+        mut = c["mutability"]
+        mutability_counts[mut] = mutability_counts.get(mut, 0) + 1
+        if c["status"] == "deprecated":
             continue
-        if c["lf_bytes"] > args.max_bytes or c["line_count"] > args.max_lines:
-            oversized_docs.append(
-                {"path": c["rel"], "lf_bytes": c["lf_bytes"], "lines": c["line_count"]}
-            )
-        for pi in _detect_preamble_bloat(c["body_lines"]):
-            preamble_bloat.append({"path": c["rel"], **pi})
+        is_over = c["lf_bytes"] > args.max_bytes or c["line_count"] > args.max_lines
+        entry = {
+            "path": c["rel"],
+            "lf_bytes": c["lf_bytes"],
+            "lines": c["line_count"],
+            "mutability": mut,
+        }
+        if mut == "synthesis":
+            if is_over:
+                oversized_synthesis_hubs.append(entry)
+        elif mut == "evidence":
+            if c["type"].lower() != "tracking" and is_over:
+                large_evidence_docs.append(entry)
+        elif mut == "archive-candidate":
+            archive_candidates.append({**entry, "over_budget": is_over})
+        else:
+            if is_over:
+                large_reference_docs.append(entry)
+        if c["type"].lower() != "tracking":
+            for pi in _detect_preamble_bloat(c["body_lines"]):
+                preamble_bloat.append({"path": c["rel"], **pi})
 
     for rel_idx, (lf_b, ln_c) in sorted(index_metrics.items()):
         if lf_b > args.max_bytes or ln_c > args.max_lines:
-            oversized_docs.append({"path": rel_idx, "lf_bytes": lf_b, "lines": ln_c})
+            oversized_synthesis_hubs.append(
+                {"path": rel_idx, "lf_bytes": lf_b, "lines": ln_c, "mutability": "index"}
+            )
 
+    oversized_archive_candidates_count = sum(1 for a in archive_candidates if a["over_budget"])
     log_over = (
         log_metrics["bytes"] > args.max_log_bytes or log_metrics["lines"] > args.max_log_lines
     )
     budgets = {
         "max_bytes": args.max_bytes,
         "max_lines": args.max_lines,
-        "oversized_docs_count": len(oversized_docs),
-        "oversized_docs": oversized_docs,
+        "oversized_docs_count": len(oversized_synthesis_hubs),
+        "oversized_docs": oversized_synthesis_hubs,
+        "oversized_synthesis_hubs_count": len(oversized_synthesis_hubs),
+        "oversized_synthesis_hubs": oversized_synthesis_hubs,
+        "large_evidence_docs_count": len(large_evidence_docs),
+        "large_evidence_docs": large_evidence_docs,
+        "large_reference_docs_count": len(large_reference_docs),
+        "large_reference_docs": large_reference_docs,
+        "archive_candidates_count": len(archive_candidates),
+        "oversized_archive_candidates_count": oversized_archive_candidates_count,
+        "archive_candidates": archive_candidates,
         "preamble_bloat_count": len(preamble_bloat),
         "preamble_bloat": preamble_bloat,
         "long_index_descriptions_count": len(long_index_descriptions),
@@ -935,6 +1039,7 @@ def run_audit(args: argparse.Namespace) -> int:
             "total_markdown_files": len(md_files),
             "total_concepts": len(concepts),
             "total_indexes": len(index_metrics),
+            "mutability_counts": mutability_counts,
             "conformance_errors": conformance["errors"],
             "conformance_warnings": conformance["warnings"],
             "conformance_info": conformance["info"],
@@ -942,7 +1047,12 @@ def run_audit(args: argparse.Namespace) -> int:
             "orphan_concepts": hygiene["orphan_concepts_count"],
             "stale_after_expired": freshness["stale_after_expired_count"],
             "links_to_deprecated": freshness["links_to_deprecated_count"],
-            "oversized_docs": budgets["oversized_docs_count"],
+            "oversized_docs": budgets["oversized_synthesis_hubs_count"],
+            "oversized_synthesis_hubs": budgets["oversized_synthesis_hubs_count"],
+            "large_evidence_docs": budgets["large_evidence_docs_count"],
+            "large_reference_docs": budgets["large_reference_docs_count"],
+            "archive_candidates": budgets["archive_candidates_count"],
+            "oversized_archive_candidates": budgets["oversized_archive_candidates_count"],
             "preamble_bloat": budgets["preamble_bloat_count"],
             "log_bytes": log_metrics["bytes"],
             "log_lines": log_metrics["lines"],
@@ -965,7 +1075,11 @@ def run_audit(args: argparse.Namespace) -> int:
         )
         print(
             f"Bundle      : {s['total_markdown_files']} md "
-            f"({s['total_concepts']} concepts, {s['total_indexes']} indexes)"
+            f"({s['total_concepts']} concepts, {s['total_indexes']} indexes; "
+            f"mutability: evidence={mutability_counts['evidence']}, "
+            f"synthesis={mutability_counts['synthesis']}, "
+            f"reference={mutability_counts['reference']}, "
+            f"archive-candidate={mutability_counts['archive-candidate']})"
         )
         print(
             f"[1] Hygiene   : clutter={hygiene['non_md_clutter_count']}, "
@@ -985,7 +1099,11 @@ def run_audit(args: argparse.Namespace) -> int:
         )
         lb = budgets["log_budget"]
         print(
-            f"[4] Budgets   : oversized_docs={budgets['oversized_docs_count']}, "
+            f"[4] Budgets   : oversized_synthesis_hubs={budgets['oversized_synthesis_hubs_count']}, "
+            f"large_evidence={budgets['large_evidence_docs_count']}, "
+            f"large_reference={budgets['large_reference_docs_count']}, "
+            f"archive_candidates={budgets['archive_candidates_count']} "
+            f"(over={budgets['oversized_archive_candidates_count']}), "
             f"preamble_bloat={budgets['preamble_bloat_count']}, "
             f"long_index_desc={budgets['long_index_descriptions_count']}, "
             f"log.md={lb['bytes']} B / {lb['lines']} L "
@@ -994,6 +1112,1058 @@ def run_audit(args: argparse.Namespace) -> int:
 
     if conformance["errors"] > 0 or (args.strict and conformance["warnings"] > 0):
         return 1
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Rewrite Loss-Check Engine (K1-3)
+# ---------------------------------------------------------------------------
+
+
+def _detect_loss_history_mode(bundle_root: Path) -> tuple[str, Path]:
+    """Return ('git', git_top) or ('gitless', desk_root). Never uses git -c."""
+    desk_root = bundle_root if (bundle_root / ".desk").is_dir() else bundle_root.parent
+    mode_file = desk_root / ".desk" / "mode.json"
+    if mode_file.is_file():
+        try:
+            cfg = json.loads(mode_file.read_text(encoding="utf-8"))
+            if (
+                str(cfg.get("mode", "")).lower() == "gitless"
+                or cfg.get("git") is False
+                or cfg.get("gitless") is True
+            ):
+                return "gitless", desk_root
+        except Exception:
+            pass
+    if shutil.which("git") is None:
+        return "gitless", desk_root
+    if not (desk_root / ".git").exists() and not (bundle_root / ".git").exists():
+        return "gitless", desk_root
+    proc = subprocess.run(
+        ["git", "-C", str(bundle_root), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        return "git", Path(proc.stdout.strip()).resolve()
+    return "gitless", desk_root
+
+
+def _git_cat_file_batch(git_root: Path, specs: list[str]) -> dict[str, str]:
+    """Fetch multiple git blobs in a single subprocess using git cat-file --batch."""
+    if not specs:
+        return {}
+    unique_specs = list(dict.fromkeys(specs))
+    stdin_bytes = ("\n".join(unique_specs) + "\n").encode("utf-8")
+    proc = subprocess.run(
+        ["git", "-C", str(git_root), "cat-file", "--batch"],
+        input=stdin_bytes,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"git cat-file --batch failed: {proc.stderr.decode('utf-8', errors='replace').strip()}"
+        )
+    buf = proc.stdout
+    pos = 0
+    total = len(buf)
+    results: dict[str, str] = {}
+    for spec in unique_specs:
+        nl = buf.find(b"\n", pos)
+        if nl == -1:
+            break
+        header = buf[pos:nl].decode("utf-8", errors="replace")
+        pos = nl + 1
+        if header.endswith(" missing") or header.endswith(" ambiguous"):
+            continue
+        parts = header.rsplit(" ", 2)
+        if len(parts) != 3:
+            continue
+        obj_type = parts[1]
+        try:
+            size = int(parts[2])
+        except ValueError:
+            continue
+        raw = buf[pos : pos + size]
+        pos += size
+        if pos < total and buf[pos : pos + 1] == b"\n":
+            pos += 1
+        if obj_type == "blob":
+            text = raw.decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
+            results[spec] = _nfc(text)
+    return results
+
+
+def _normalize_url_token(raw: str) -> str | None:
+    url = raw.strip().rstrip(".,;:!?")
+    while url.endswith(")") and url.count(")") > url.count("("):
+        url = url[:-1]
+    while url.endswith("]") and url.count("]") > url.count("["):
+        url = url[:-1]
+    url = url.rstrip("/")
+    if not url or EPHEMERAL_URL_RE.search(url):
+        return None
+    return _nfc(url)
+
+
+def _extract_canonical_urls(text: str) -> set[str]:
+    urls: set[str] = set()
+    for m in EXT_URL_RE.finditer(text):
+        u = _normalize_url_token(m.group(0))
+        if u:
+            urls.add(u)
+    return urls
+
+
+def _canonicalize_internal_link(
+    raw_dest: str, from_file_virtual: Path, bundle_root: Path, workspace_root: Path
+) -> str | None:
+    s = raw_dest.strip()
+    if not s or s.startswith("#") or s.startswith("//") or _is_host_absolute(s) or URI_SCHEME_RE.match(s):
+        return None
+    clean = urllib.parse.unquote(s.split("#", 1)[0].split("?", 1)[0]).strip()
+    if not clean or _is_host_absolute(clean):
+        return None
+    clean = _nfc(clean)
+    if clean.startswith("/"):
+        candidate = Path(os.path.normpath(bundle_root / clean.lstrip("/"))).resolve(strict=False)
+    else:
+        candidate = Path(os.path.normpath(from_file_virtual.parent / clean)).resolve(strict=False)
+    try:
+        return _nfc(candidate.relative_to(workspace_root.resolve()).as_posix())
+    except ValueError:
+        return _nfc(os.path.relpath(candidate, workspace_root.resolve()).replace("\\", "/"))
+
+
+def _extract_internal_links_from_doc(
+    meta: dict[str, Any] | None,
+    body_lines: list[str],
+    virtual_path: Path,
+    bundle_root: Path,
+    workspace_root: Path,
+) -> set[str]:
+    links: set[str] = set()
+    for _, raw_ref in _extract_frontmatter_refs(meta):
+        c = _canonicalize_internal_link(raw_ref, virtual_path, bundle_root, workspace_root)
+        if c:
+            links.add(c)
+    for _, masked in _strip_code_lines(body_lines):
+        for _, dest in _extract_markdown_links(masked):
+            c = _canonicalize_internal_link(dest, virtual_path, bundle_root, workspace_root)
+            if c:
+                links.add(c)
+    return links
+
+
+def _extract_money_tokens(text: str) -> set[str]:
+    tokens: set[str] = set()
+    masked = text
+
+    def _krw_compound_repl(m: re.Match[str]) -> str:
+        eok = float(m.group(1).replace(",", ""))
+        man = float(m.group(2).replace(",", "")) if m.group(2) else 0.0
+        val = int(round(eok * 100_000_000 + man * 10_000))
+        if val > 0:
+            tokens.add(f"KRW:{val}")
+        return " "
+
+    masked = KRW_COMPOUND_RE.sub(_krw_compound_repl, masked)
+
+    def _krw_man_repl(m: re.Match[str]) -> str:
+        man = float(m.group(1).replace(",", ""))
+        val = int(round(man * 10_000))
+        if val > 0:
+            tokens.add(f"KRW:{val}")
+        return " "
+
+    masked = KRW_MAN_RE.sub(_krw_man_repl, masked)
+
+    for m in KRW_WON_RE.finditer(masked):
+        val = int(m.group(1).replace(",", ""))
+        if val > 0:
+            tokens.add(f"KRW:{val}")
+
+    for m in USD_RANGE_RE.finditer(text):
+        v1 = m.group(1).replace(",", "")
+        tokens.add(f"USD:{v1.rstrip('0').rstrip('.') if '.' in v1 else v1}")
+        if m.group(2):
+            v2 = m.group(2).replace(",", "")
+            tokens.add(f"USD:{v2.rstrip('0').rstrip('.') if '.' in v2 else v2}")
+
+    for m in USD_CODE_RE.finditer(text):
+        v = m.group(1).replace(",", "")
+        tokens.add(f"USD:{v.rstrip('0').rstrip('.') if '.' in v else v}")
+
+    return tokens
+
+
+def _extract_anchor_sets(
+    meta: dict[str, Any] | None,
+    body_lines: list[str],
+    virtual_path: Path,
+    bundle_root: Path,
+    workspace_root: Path,
+) -> dict[str, Any]:
+    body_text = "\n".join(body_lines)
+    non_code_text = "\n".join(ln for _, ln in _strip_code_lines(body_lines))
+    full_for_urls = body_text
+    if isinstance(meta, dict):
+        for _, raw_ref in _extract_frontmatter_refs(meta):
+            full_for_urls += "\n" + raw_ref
+    urls = _extract_canonical_urls(full_for_urls)
+    internal_links = _extract_internal_links_from_doc(
+        meta, body_lines, virtual_path, bundle_root, workspace_root
+    )
+    footnotes = {m.group(1) for m in FOOTNOTE_REF_RE.finditer(non_code_text)}
+    ids = {m.group(0) for m in PLATFORM_ID_RE.finditer(body_text)}
+    money = _extract_money_tokens(non_code_text)
+    dates = set(ISO_DATE_RE.findall(non_code_text))
+    percents = set(PERCENT_RE.findall(non_code_text))
+    neg_count = len(NEGATION_RE.findall(non_code_text))
+    status_val = str((meta or {}).get("status") or "stable").strip().lower()
+    return {
+        "urls": urls,
+        "internal_links": internal_links,
+        "footnotes": footnotes,
+        "ids": ids,
+        "money": money,
+        "dates": dates,
+        "percents": percents,
+        "negation_count": neg_count,
+        "status": status_val,
+    }
+
+
+def _plain_text_for_shingles(text: str) -> str:
+    s = FOOTNOTE_DEF_LINE_RE.sub(" ", text)
+    s = FOOTNOTE_REF_RE.sub(" ", s)
+    s = MD_LINK_URL_RE.sub(r"\1", s)
+    s = BARE_URL_RE.sub(" ", s)
+    s = SHINGLE_STRIP_MD_RE.sub(" ", s)
+    s = _nfc(s).lower()
+    return " ".join(s.split())
+
+
+def _sample_shingles(plain: str, k: int = 24, max_samples: int = 12) -> list[str]:
+    n = len(plain)
+    if n == 0:
+        return []
+    if n < k:
+        return [plain]
+    max_start = n - k
+    if max_start == 0:
+        return [plain[:k]]
+    count = min(max_samples, max_start + 1)
+    if count == 1:
+        return [plain[:k]]
+    step = max_start / (count - 1)
+    seen: set[str] = set()
+    out: list[str] = []
+    for i in range(count):
+        idx = int(round(i * step))
+        sh = plain[idx : idx + k]
+        if sh not in seen:
+            seen.add(sh)
+            out.append(sh)
+    return out
+
+
+def _split_h23_sections(body_lines: list[str]) -> list[tuple[str, int, int, list[str]]]:
+    """Return list of (heading_label, start_idx, end_idx, lines) for H2/H3 sections."""
+    sections: list[tuple[str, int, int, list[str]]] = []
+    cur_heading = "(preamble)"
+    cur_start = 0
+    for idx, line in enumerate(body_lines):
+        m = HEADING_H23_RE.match(line)
+        if m:
+            if idx > cur_start:
+                sections.append((cur_heading, cur_start, idx, body_lines[cur_start:idx]))
+            cur_heading = line.strip()
+            cur_start = idx
+    if cur_start < len(body_lines):
+        sections.append((cur_heading, cur_start, len(body_lines), body_lines[cur_start:]))
+    return sections
+
+
+def _extract_deleted_blocks(
+    old_body_lines: list[str],
+    new_body_lines: list[str],
+    self_after_plain: str,
+    corpus_plain_blob: str,
+) -> list[dict[str, Any]]:
+    """Detect removed H2/H3 sections and >= 500 B net-deleted blocks inside retained H2/H3s.
+
+    MINOR-R3-1 guardrail: subtracts shingles retained inside {self}_after FIRST
+    before checking extraction into union(kb/** \\ {self} U archive/**), and requires
+    net shrinkage >= 500 B on in-place replacements inside retained sections so
+    table single-cell edits, heading renames, and equal-length policy updates do not
+    trigger false Tier 2 alarms.
+    """
+    matcher = difflib.SequenceMatcher(None, old_body_lines, new_body_lines, autojunk=False)
+    opcodes = matcher.get_opcodes()
+
+    new_headings = {
+        _plain_text_for_shingles(m.group(2))
+        for ln in new_body_lines
+        if (m := HEADING_H23_RE.match(ln))
+    }
+
+    deleted_line_flags = [False] * len(old_body_lines)
+    # Track net byte delta per opcode mapped onto old line indices
+    pure_del_hunks: list[tuple[int, int, int]] = []  # (i1, i2, net_shrink_bytes)
+    for tag, i1, i2, j1, j2 in opcodes:
+        if tag == "delete":
+            for k in range(i1, i2):
+                deleted_line_flags[k] = True
+            old_b = sum(len((ln + "\n").encode("utf-8")) for ln in old_body_lines[i1:i2])
+            pure_del_hunks.append((i1, i2, old_b))
+        elif tag == "replace":
+            for k in range(i1, i2):
+                deleted_line_flags[k] = True
+            old_b = sum(len((ln + "\n").encode("utf-8")) for ln in old_body_lines[i1:i2])
+            new_b = sum(len((ln + "\n").encode("utf-8")) for ln in new_body_lines[j1:j2])
+            if old_b - new_b >= 500 and old_b >= 2 * new_b:
+                pure_del_hunks.append((i1, i2, old_b - new_b))
+
+    lost_blocks: list[dict[str, Any]] = []
+    sections = _split_h23_sections(old_body_lines)
+
+    for heading, s_start, s_end, sec_lines in sections:
+        m_h = HEADING_H23_RE.match(heading)
+        heading_plain = _plain_text_for_shingles(m_h.group(2)) if m_h else ""
+        heading_removed = bool(m_h and heading_plain and heading_plain not in new_headings)
+
+        # Compute total net shrinkage from qualifying delete/shrinking-replace hunks inside this section
+        sec_hunk_lines: list[str] = []
+        sec_net_shrink = 0
+        for i1, i2, shrink_b in pure_del_hunks:
+            ov_s = max(s_start, i1)
+            ov_e = min(s_end, i2)
+            if ov_e > ov_s:
+                sec_hunk_lines.extend(old_body_lines[ov_s:ov_e])
+                # Scale shrink proportionally if opcode spanned section boundary
+                full_b = sum(len((ln + "\n").encode("utf-8")) for ln in old_body_lines[i1:i2])
+                ov_b = sum(len((ln + "\n").encode("utf-8")) for ln in old_body_lines[ov_s:ov_e])
+                sec_net_shrink += int(round(shrink_b * (ov_b / full_b))) if full_b > 0 else 0
+
+        if heading_removed:
+            # Check if the removed section actually lost >= 500 B (not just a heading rename with body kept/replaced in place)
+            del_lines = [old_body_lines[k] for k in range(s_start, s_end) if deleted_line_flags[k]]
+            candidate_lines = del_lines if sec_net_shrink >= 500 else sec_hunk_lines
+        else:
+            candidate_lines = sec_hunk_lines
+
+        if not candidate_lines or sec_net_shrink < 500:
+            continue
+
+        del_text = "\n".join(candidate_lines)
+        del_bytes = len(del_text.encode("utf-8"))
+        if del_bytes < 500:
+            continue
+        plain = _plain_text_for_shingles(del_text)
+        shingles = _sample_shingles(plain, k=24, max_samples=12)
+        if not shingles:
+            continue
+        retained_self = sum(1 for sh in shingles if sh in self_after_plain)
+        extracted_corpus = sum(
+            1 for sh in shingles if sh not in self_after_plain and sh in corpus_plain_blob
+        )
+        self_ratio = retained_self / len(shingles)
+        total_preserved_ratio = (retained_self + extracted_corpus) / len(shingles)
+        net_deleted_bytes = int(round(del_bytes * (1.0 - self_ratio)))
+        if net_deleted_bytes >= 500 and total_preserved_ratio < 0.50:
+            lost_blocks.append(
+                {
+                    "heading": heading[:80],
+                    "deleted_bytes": del_bytes,
+                    "net_deleted_bytes": net_deleted_bytes,
+                    "self_retained_ratio": round(self_ratio, 3),
+                    "preserved_ratio": round(total_preserved_ratio, 3),
+                }
+            )
+    return lost_blocks
+
+
+def _resolve_latest_snapshot(desk_root: Path) -> Path | None:
+    backups_root = desk_root / ".desk" / "backups"
+    if not backups_root.is_dir() or _is_symlink_or_reparse(backups_root):
+        return None
+    candidates: list[Path] = []
+    try:
+        for entry in os.scandir(backups_root):
+            p = Path(entry.path)
+            if _is_symlink_or_reparse(p):
+                continue
+            if entry.is_dir(follow_symlinks=False) and SNAPSHOT_DIR_RE.match(entry.name):
+                candidates.append(p)
+    except OSError:
+        return None
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: p.name, reverse=True)
+    return candidates[0]
+
+
+def _load_snapshot_old_files(
+    snap_dir: Path, bundle_root: Path
+) -> dict[str, str]:
+    """Load snapshotted bundle files mapped by rel_from_bundle -> normalized text."""
+    old_map: dict[str, str] = {}
+    if _is_symlink_or_reparse(snap_dir) or not snap_dir.is_dir():
+        raise RuntimeError(f"Invalid or symlink snapshot directory: {snap_dir}")
+
+    manifest_path = snap_dir / "manifest.json"
+    if manifest_path.is_file() and not _is_symlink_or_reparse(manifest_path):
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise RuntimeError(f"Failed to parse snapshot manifest.json: {exc}") from exc
+        files_list = manifest.get("files", [])
+        if isinstance(files_list, list):
+            for entry in files_list:
+                if not isinstance(entry, dict):
+                    continue
+                bpath = Path(str(entry.get("backup", "")))
+                if not bpath.is_file() or _is_symlink_or_reparse(bpath):
+                    continue
+                rel = entry.get("rel")
+                if not rel:
+                    orig = Path(str(entry.get("original", "")))
+                    try:
+                        rel = _relative(orig.resolve(strict=False), bundle_root.resolve())
+                    except ValueError:
+                        continue
+                rel_str = _nfc(str(rel).replace("\\", "/").lstrip("/"))
+                old_map[rel_str] = _nfc(
+                    bpath.read_text(encoding="utf-8-sig", errors="replace").replace("\r\n", "\n")
+                )
+            return old_map
+
+    # Fallback layout: <snap>/<bundle_name>/<rel> -> <snap>/<rel>
+    sub_bundle = snap_dir / bundle_root.name
+    scan_root = sub_bundle if (sub_bundle.is_dir() and not _is_symlink_or_reparse(sub_bundle)) else snap_dir
+    for p in _walk_bundle(scan_root)[0]:
+        rel_str = _relative(p, scan_root)
+        old_map[rel_str] = _nfc(
+            p.read_text(encoding="utf-8-sig", errors="replace").replace("\r\n", "\n")
+        )
+    return old_map
+
+
+def _walk_markdown_dir(root: Path) -> list[Path]:
+    if not root.is_dir() or _is_symlink_or_reparse(root):
+        return []
+    md_files: list[Path] = []
+
+    def _scan(d: Path) -> None:
+        try:
+            entries = sorted(os.scandir(d), key=lambda e: e.name)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            p = Path(entry.path)
+            if _is_symlink_or_reparse(p):
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                _scan(p)
+            elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(".md"):
+                md_files.append(p)
+
+    _scan(root)
+    return md_files
+
+
+def _build_corpus_entries_from_disk(
+    bundle_root: Path, archive_dir: Path | None, workspace_root: Path
+) -> list[tuple[str, Path, str, bool]]:
+    """Return list of (rel_from_bundle_or_archive_key, abs_path, text, is_index_or_log)."""
+    entries: list[tuple[str, Path, str, bool]] = []
+    for p in _walk_markdown_dir(bundle_root):
+        rel = _relative(p, bundle_root)
+        txt = _nfc(p.read_text(encoding="utf-8-sig", errors="replace").replace("\r\n", "\n"))
+        is_idx = p.name in {"index.md", "log.md"}
+        entries.append((f"kb:{rel}", p, txt, is_idx))
+    if archive_dir is not None and archive_dir.is_dir() and not _is_symlink_or_reparse(archive_dir):
+        for p in _walk_markdown_dir(archive_dir):
+            try:
+                rel_a = _nfc(p.relative_to(workspace_root.resolve()).as_posix())
+            except ValueError:
+                rel_a = _nfc(p.relative_to(archive_dir.resolve()).as_posix())
+            txt = _nfc(p.read_text(encoding="utf-8-sig", errors="replace").replace("\r\n", "\n"))
+            entries.append((f"arch:{rel_a}", p, txt, False))
+    return entries
+
+
+def run_loss_check(args: argparse.Namespace, bundle_root: Path) -> int:
+    t0 = time.perf_counter()
+    workspace_root = bundle_root if (bundle_root / ".desk").is_dir() else bundle_root.parent
+    archive_dir: Path | None = None
+    if args.archive_dir is not None:
+        cand = args.archive_dir.expanduser().resolve()
+        if cand.is_dir():
+            archive_dir = cand
+    else:
+        default_arch = workspace_root / "archive"
+        if default_arch.is_dir() and not _is_symlink_or_reparse(default_arch):
+            archive_dir = default_arch
+
+    use_snapshot = args.snapshot is not None
+    history_mode, git_or_desk_root = _detect_loss_history_mode(bundle_root)
+    if not use_snapshot and history_mode == "gitless":
+        use_snapshot = True
+
+    changed_items: list[tuple[str, str, str, str]] = []  # (rel_from_bundle, status, old_text, new_text)
+    corpus_entries: list[tuple[str, Path, str, bool]] = []
+    mode_label = "git"
+    base_label = args.base or "HEAD"
+    target_label = "STAGED" if args.staged else (args.target or "WORKTREE")
+
+    if use_snapshot:
+        mode_label = "snapshot"
+        if args.snapshot and args.snapshot != "__AUTO__":
+            snap_dir = Path(args.snapshot).expanduser().resolve()
+        else:
+            snap_dir = _resolve_latest_snapshot(git_or_desk_root)
+            if snap_dir is None:
+                if args.snapshot == "__AUTO__":
+                    print(
+                        "Error: no snapshot directory found under .desk/backups/.",
+                        file=sys.stderr,
+                    )
+                    return 2
+                payload = {
+                    "mode": "snapshot",
+                    "base": None,
+                    "target": "WORKTREE",
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "evidence_violations": [],
+                    "reports": [],
+                }
+                if args.as_json:
+                    print(json.dumps(payload, ensure_ascii=False, indent=2))
+                else:
+                    print("Rewrite Loss-Check (snapshot): no pre-edit snapshots found; 0 issues.")
+                return 0
+        try:
+            old_map = _load_snapshot_old_files(snap_dir, bundle_root)
+        except RuntimeError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        base_label = str(snap_dir)
+        target_label = "WORKTREE"
+        for rel, old_text in sorted(old_map.items()):
+            cur_path = bundle_root / rel
+            if cur_path.is_file() and not _is_symlink_or_reparse(cur_path):
+                new_text = _nfc(
+                    cur_path.read_text(encoding="utf-8-sig", errors="replace").replace("\r\n", "\n")
+                )
+                if new_text != old_text:
+                    changed_items.append((rel, "M", old_text, new_text))
+            else:
+                changed_items.append((rel, "D", old_text, ""))
+        corpus_entries = _build_corpus_entries_from_disk(bundle_root, archive_dir, workspace_root)
+    else:
+        git_root = git_or_desk_root
+        workspace_root = git_root
+        if args.archive_dir is None:
+            default_arch = git_root / "archive"
+            if default_arch.is_dir() and not _is_symlink_or_reparse(default_arch):
+                archive_dir = default_arch
+        try:
+            rel_bundle_git = bundle_root.resolve().relative_to(git_root.resolve()).as_posix()
+        except ValueError:
+            print(f"Error: bundle root '{bundle_root}' is outside git root '{git_root}'.", file=sys.stderr)
+            return 2
+        bundle_pathspec = "." if rel_bundle_git in {"", "."} else rel_bundle_git
+
+        # Verify base ref (gracefully handle unborn HEAD when --staged)
+        base_exists = True
+        chk_base = subprocess.run(
+            ["git", "-C", str(git_root), "rev-parse", "--verify", f"{base_label}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if chk_base.returncode != 0:
+            if args.staged and args.base is None:
+                base_exists = False
+            else:
+                print(f"Error: invalid git base ref '{base_label}'.", file=sys.stderr)
+                return 2
+
+        if args.target:
+            chk_tgt = subprocess.run(
+                ["git", "-C", str(git_root), "rev-parse", "--verify", f"{args.target}^{{commit}}"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if chk_tgt.returncode != 0:
+                print(f"Error: invalid git target ref '{args.target}'.", file=sys.stderr)
+                return 2
+
+        diff_cmd = ["git", "-C", str(git_root), "diff", "--no-renames", "--name-status", "-z"]
+        if args.staged:
+            diff_cmd.append("--cached")
+            if base_exists:
+                diff_cmd.append(base_label)
+        elif args.target:
+            diff_cmd.extend([base_label, args.target])
+        else:
+            diff_cmd.append(base_label)
+        diff_cmd.extend(["--", bundle_pathspec])
+
+        diff_proc = subprocess.run(diff_cmd, capture_output=True, check=False)
+        if diff_proc.returncode != 0:
+            print(
+                f"Error: git diff failed: {diff_proc.stderr.decode('utf-8', errors='replace').strip()}",
+                file=sys.stderr,
+            )
+            return 2
+
+        tokens = diff_proc.stdout.split(b"\x00")
+        raw_changes: list[tuple[str, str, str]] = []  # (status, git_path, rel_from_bundle)
+        i = 0
+        while i + 1 < len(tokens):
+            st_b = tokens[i]
+            if not st_b:
+                i += 1
+                continue
+            st = st_b.decode("utf-8", errors="replace").strip()[:1]
+            gp = _nfc(tokens[i + 1].decode("utf-8", errors="replace"))
+            i += 2
+            if not gp.lower().endswith(".md"):
+                continue
+            if bundle_pathspec == ".":
+                rel_from_bundle = gp
+            elif gp.startswith(bundle_pathspec + "/"):
+                rel_from_bundle = gp[len(bundle_pathspec) + 1 :]
+            else:
+                continue
+            fname = Path(rel_from_bundle).name
+            if fname in {"index.md", "log.md"}:
+                continue
+            if st in {"M", "D"}:
+                raw_changes.append((st, gp, rel_from_bundle))
+
+        if not raw_changes:
+            payload = {
+                "mode": "git",
+                "base": base_label if base_exists else None,
+                "target": target_label,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "evidence_violations": [],
+                "reports": [],
+            }
+            if args.as_json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"Rewrite Loss-Check ({base_label} -> {target_label}): "
+                    f"0 modified/deleted concepts checked ({payload['elapsed_ms']} ms)."
+                )
+            return 0
+
+        # Fetch changed blobs first (fast path); defer full corpus fetch until needed
+        specs_to_fetch: list[str] = []
+        for st, gp, _ in raw_changes:
+            if base_exists:
+                specs_to_fetch.append(f"{base_label}:{gp}")
+            if st != "D":
+                if args.staged:
+                    specs_to_fetch.append(f":{gp}")
+                elif args.target:
+                    specs_to_fetch.append(f"{args.target}:{gp}")
+
+        try:
+            blob_map = _git_cat_file_batch(git_root, specs_to_fetch)
+        except RuntimeError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+
+        for st, gp, rel_from_bundle in raw_changes:
+            old_text = blob_map.get(f"{base_label}:{gp}", "") if base_exists else ""
+            if st == "D":
+                new_text = ""
+            elif args.staged:
+                new_text = blob_map.get(f":{gp}", "")
+            elif args.target:
+                new_text = blob_map.get(f"{args.target}:{gp}", "")
+            else:
+                cur_p = bundle_root / rel_from_bundle
+                new_text = (
+                    _nfc(cur_p.read_text(encoding="utf-8-sig", errors="replace").replace("\r\n", "\n"))
+                    if cur_p.is_file()
+                    else ""
+                )
+            changed_items.append((rel_from_bundle, st, old_text, new_text))
+
+        corpus_loader_ctx = {
+            "kind": "git",
+            "git_root": git_root,
+            "bundle_pathspec": bundle_pathspec,
+        }
+
+    # Lazy corpus cache — only loaded when at least one changed file hits Full Loss-Check or Evidence threshold
+    corpus_cache: list[tuple[str, dict[str, Any], str, bool]] | None = None
+    bundle_existing_rels: set[str] = set()
+    workspace_existing_rels: set[str] = set()
+
+    def _ensure_corpus_loaded() -> list[tuple[str, dict[str, Any], str, bool]]:
+        nonlocal corpus_cache
+        if corpus_cache is not None:
+            return corpus_cache
+        loaded_entries: list[tuple[str, Path, str, bool]] = []
+        if use_snapshot or (not args.target and not args.staged):
+            loaded_entries = _build_corpus_entries_from_disk(bundle_root, archive_dir, workspace_root)
+        else:
+            g_root: Path = corpus_loader_ctx["git_root"]
+            b_spec: str = corpus_loader_ctx["bundle_pathspec"]
+            arch_spec: str | None = None
+            if archive_dir is not None:
+                try:
+                    arch_spec = archive_dir.resolve().relative_to(g_root.resolve()).as_posix()
+                except ValueError:
+                    arch_spec = None
+            pathspecs = [b_spec] + ([arch_spec] if arch_spec else [])
+            if args.target:
+                ls_cmd = ["git", "-C", str(g_root), "ls-tree", "-r", "-z", "--name-only", args.target, "--"] + pathspecs
+                spec_prefix = f"{args.target}:"
+            else:
+                ls_cmd = ["git", "-C", str(g_root), "ls-files", "-z", "--"] + pathspecs
+                spec_prefix = ":"
+            ls_proc = subprocess.run(ls_cmd, capture_output=True, check=False)
+            c_specs: list[str] = []
+            c_meta: list[tuple[str, str, Path, bool]] = []
+            if ls_proc.returncode == 0:
+                for raw_p in ls_proc.stdout.split(b"\x00"):
+                    if not raw_p:
+                        continue
+                    gp = _nfc(raw_p.decode("utf-8", errors="replace"))
+                    if not gp.lower().endswith(".md"):
+                        continue
+                    spec = f"{spec_prefix}{gp}"
+                    c_specs.append(spec)
+                    if b_spec == ".":
+                        key = f"kb:{gp}"
+                        is_idx = Path(gp).name in {"index.md", "log.md"}
+                    elif gp.startswith(b_spec + "/"):
+                        key = f"kb:{gp[len(b_spec) + 1 :]}"
+                        is_idx = Path(gp).name in {"index.md", "log.md"}
+                    else:
+                        key = f"arch:{gp}"
+                        is_idx = False
+                    c_meta.append((spec, key, g_root / gp, is_idx))
+            c_blobs = _git_cat_file_batch(g_root, c_specs)
+            for spec, key, vpath, is_idx in c_meta:
+                txt = c_blobs.get(spec)
+                if txt is not None:
+                    loaded_entries.append((key, vpath, txt, is_idx))
+
+        cache: list[tuple[str, dict[str, Any], str, bool]] = []
+        for key, vpath, txt, is_idx in loaded_entries:
+            if key.startswith("kb:"):
+                bundle_existing_rels.add(key[3:])
+            try:
+                workspace_existing_rels.add(_nfc(vpath.resolve(strict=False).relative_to(workspace_root.resolve()).as_posix()))
+            except ValueError:
+                pass
+            meta_c, body_c, _ = _split_frontmatter(txt)
+            anchors_c = _extract_anchor_sets(meta_c, body_c, vpath, bundle_root, workspace_root)
+            plain_c = _plain_text_for_shingles("\n".join(body_c))
+            cache.append((key, anchors_c, plain_c, is_idx))
+        corpus_cache = cache
+        return corpus_cache
+
+    reports: list[dict[str, Any]] = []
+    evidence_violations: list[dict[str, Any]] = []
+
+    for rel, status, old_text, new_text in changed_items:
+        old_meta, old_body_lines, _ = _split_frontmatter(old_text)
+        new_meta, new_body_lines, _ = _split_frontmatter(new_text)
+        old_has_type = bool(old_meta and str(old_meta.get("type") or "").strip())
+        new_has_type = bool(new_meta and str(new_meta.get("type") or "").strip())
+        if not old_has_type and not new_has_type:
+            continue
+
+        mutability_before = _classify_mutability(rel, old_meta if old_has_type else new_meta)
+        old_bytes = len(old_text.encode("utf-8"))
+        new_bytes = len(new_text.encode("utf-8"))
+
+        old_all_lines = old_text.splitlines()
+        new_all_lines = new_text.splitlines()
+        all_matcher = difflib.SequenceMatcher(None, old_all_lines, new_all_lines, autojunk=False)
+        deleted_hunk_bytes = 0
+        for tag, i1, i2, _, _ in all_matcher.get_opcodes():
+            if tag in {"delete", "replace"}:
+                deleted_hunk_bytes += sum(len((ln + "\n").encode("utf-8")) for ln in old_all_lines[i1:i2])
+        deleted_ratio = (deleted_hunk_bytes / old_bytes) if old_bytes > 0 else 0.0
+
+        body_matcher = difflib.SequenceMatcher(None, old_body_lines, new_body_lines, autojunk=False)
+        deleted_body_lines = 0
+        deleted_body_bytes = 0
+        deleted_body_chunks: list[str] = []
+        for tag, i1, i2, _, _ in body_matcher.get_opcodes():
+            if tag in {"delete", "replace"}:
+                chunk_lines = old_body_lines[i1:i2]
+                deleted_body_lines += len(chunk_lines)
+                deleted_body_bytes += sum(len((ln + "\n").encode("utf-8")) for ln in chunk_lines)
+                deleted_body_chunks.extend(chunk_lines)
+
+        vpath = bundle_root / rel
+        old_anchors = _extract_anchor_sets(old_meta, old_body_lines, vpath, bundle_root, workspace_root)
+        new_anchors = _extract_anchor_sets(new_meta, new_body_lines, vpath, bundle_root, workspace_root)
+
+        # Always-On Anchor Delta (ALL 4 classes)
+        anchor_delta: dict[str, Any] = {
+            "money_removed": sorted(old_anchors["money"] - new_anchors["money"]),
+            "money_added": sorted(new_anchors["money"] - old_anchors["money"]),
+            "dates_removed": sorted(old_anchors["dates"] - new_anchors["dates"]),
+            "dates_added": sorted(new_anchors["dates"] - old_anchors["dates"]),
+            "percents_removed": sorted(old_anchors["percents"] - new_anchors["percents"]),
+            "percents_added": sorted(new_anchors["percents"] - old_anchors["percents"]),
+            "ids_removed": sorted(old_anchors["ids"] - new_anchors["ids"]),
+            "ids_added": sorted(new_anchors["ids"] - old_anchors["ids"]),
+            "status_changed": (
+                f"{old_anchors['status']} -> {new_anchors['status']}"
+                if old_anchors["status"] != new_anchors["status"]
+                else None
+            ),
+            "negation_delta": {
+                "old": old_anchors["negation_count"],
+                "new": new_anchors["negation_count"],
+                "delta": new_anchors["negation_count"] - old_anchors["negation_count"],
+            },
+        }
+
+        full_check_triggered = (
+            status == "D" or deleted_hunk_bytes >= 2048 or deleted_ratio >= 0.20
+        )
+        evidence_threshold_hit = (
+            mutability_before == "evidence"
+            and (status == "D" or deleted_body_lines >= 3 or deleted_body_bytes >= 512)
+        )
+
+        # Check SPEC §5.4 deprecation stub exemption
+        spec_54_stub = False
+        if status == "M" and new_meta and str(new_meta.get("status") or "").strip().lower() == "deprecated":
+            sup_raw = new_meta.get("superseded_by")
+            if isinstance(sup_raw, str) and sup_raw.strip():
+                sup_resolved = _resolve_bundle_target(sup_raw.strip(), vpath, bundle_root)
+                if sup_resolved is not None:
+                    try:
+                        sup_rel = _relative(sup_resolved, bundle_root)
+                        if sup_rel in bundle_existing_rels or sup_resolved.is_file():
+                            spec_54_stub = True
+                    except ValueError:
+                        pass
+
+        unaccounted_anchors: dict[str, list[str]] = {
+            "urls": [],
+            "internal_links": [],
+            "footnotes": [],
+            "ids": [],
+            "money": [],
+        }
+        lost_blocks: list[dict[str, Any]] = []
+        union_shingle_conservation = 1.0
+        exempted_reason: str | None = None
+        tier2_required = False
+
+        if full_check_triggered or evidence_threshold_hit:
+            active_corpus = _ensure_corpus_loaded()
+            # Re-check SPEC §5.4 stub against loaded bundle_existing_rels (for historical --target commits)
+            if not spec_54_stub and status == "M" and new_meta and str(new_meta.get("status") or "").strip().lower() == "deprecated":
+                sup_raw = new_meta.get("superseded_by")
+                if isinstance(sup_raw, str) and sup_raw.strip():
+                    sup_resolved = _resolve_bundle_target(sup_raw.strip(), vpath, bundle_root)
+                    if sup_resolved is not None:
+                        try:
+                            if _relative(sup_resolved, bundle_root) in bundle_existing_rels:
+                                spec_54_stub = True
+                        except ValueError:
+                            pass
+
+            self_key = f"kb:{rel}"
+            corpus_urls: set[str] = set()
+            corpus_links: set[str] = set()
+            corpus_footnotes: set[str] = set()
+            corpus_ids: set[str] = set()
+            corpus_money: set[str] = set()
+            corpus_plain_parts: list[str] = []
+
+            for c_key, c_anc, c_plain, c_is_idx in active_corpus:
+                if c_key == self_key:
+                    continue
+                corpus_urls.update(c_anc["urls"])
+                if not c_is_idx:
+                    corpus_links.update(c_anc["internal_links"])
+                corpus_footnotes.update(c_anc["footnotes"])
+                corpus_ids.update(c_anc["ids"])
+                corpus_money.update(c_anc["money"])
+                if not c_is_idx:
+                    corpus_plain_parts.append(c_plain)
+
+            corpus_plain_blob = "\n".join(corpus_plain_parts)
+            self_after_plain = _plain_text_for_shingles("\n".join(new_body_lines))
+
+            # Only flag removed internal links whose target still exists in the target workspace
+            # (rewriting links away from files that were themselves moved/deleted in the same commit is valid)
+            raw_dropped_links = (
+                old_anchors["internal_links"] - new_anchors["internal_links"] - corpus_links
+            )
+            unaccounted_links = sorted(
+                lnk
+                for lnk in raw_dropped_links
+                if lnk in workspace_existing_rels or (workspace_root / lnk).is_file()
+            )
+            unaccounted_anchors = {
+                "urls": sorted(old_anchors["urls"] - new_anchors["urls"] - corpus_urls),
+                "internal_links": unaccounted_links,
+                "footnotes": sorted(
+                    old_anchors["footnotes"] - new_anchors["footnotes"] - corpus_footnotes
+                ),
+                "ids": sorted(old_anchors["ids"] - new_anchors["ids"] - corpus_ids),
+                "money": sorted(old_anchors["money"] - new_anchors["money"] - corpus_money),
+            }
+            unaccounted_total = sum(len(v) for v in unaccounted_anchors.values())
+
+            # Union shingle conservation across deleted body text
+            del_body_plain = _plain_text_for_shingles("\n".join(deleted_body_chunks))
+            del_shingles = _sample_shingles(del_body_plain, k=24, max_samples=24)
+            if del_shingles:
+                if status == "D":
+                    conserved = sum(1 for sh in del_shingles if sh in corpus_plain_blob)
+                else:
+                    conserved = sum(
+                        1 for sh in del_shingles if (sh in self_after_plain or sh in corpus_plain_blob)
+                    )
+                union_shingle_conservation = round(conserved / len(del_shingles), 3)
+            else:
+                union_shingle_conservation = 1.0
+
+            lost_blocks = _extract_deleted_blocks(
+                old_body_lines, new_body_lines, self_after_plain, corpus_plain_blob
+            )
+
+            if spec_54_stub:
+                exempted_reason = "spec-5-4-deprecation-stub"
+                tier2_required = False
+            elif (
+                unaccounted_total == 0
+                and union_shingle_conservation >= 0.90
+                and len(lost_blocks) == 0
+            ):
+                exempted_reason = (
+                    "lossless-cell-division" if evidence_threshold_hit else "lossless-conservation"
+                )
+                tier2_required = False
+            else:
+                tier2_required = (
+                    deleted_hunk_bytes >= 8192
+                    or deleted_ratio >= 0.35
+                    or len(lost_blocks) >= 1
+                )
+
+            if evidence_threshold_hit and exempted_reason is None:
+                if args.allow_evidence_edit:
+                    exempted_reason = "allow-evidence-edit"
+                else:
+                    evidence_violations.append(
+                        {
+                            "path": rel,
+                            "status": status,
+                            "deleted_body_lines": deleted_body_lines,
+                            "deleted_body_bytes": deleted_body_bytes,
+                            "union_shingle_conservation": union_shingle_conservation,
+                            "unaccounted_anchor_count": unaccounted_total,
+                            "reason": (
+                                "Immutable evidence concept deleted or body reduced "
+                                "(>= 3 lines or >= 512 B) without SPEC §5.4 stub, "
+                                "lossless cell division (>= 90% shingles & 0 lost anchors), "
+                                "or --allow-evidence-edit."
+                            ),
+                        }
+                    )
+
+        reports.append(
+            {
+                "path": rel,
+                "mutability_before": mutability_before,
+                "status": status,
+                "old_bytes": old_bytes,
+                "new_bytes": new_bytes,
+                "deleted_hunk_bytes": deleted_hunk_bytes,
+                "deleted_ratio": round(deleted_ratio, 4),
+                "deleted_body_lines": deleted_body_lines,
+                "deleted_body_bytes": deleted_body_bytes,
+                "full_check_triggered": full_check_triggered,
+                "anchor_delta": anchor_delta,
+                "unaccounted_anchors": unaccounted_anchors,
+                "lost_blocks": lost_blocks,
+                "union_shingle_conservation": union_shingle_conservation,
+                "tier2_required": tier2_required,
+                "exempted_reason": exempted_reason,
+            }
+        )
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    payload = {
+        "mode": mode_label,
+        "base": base_label,
+        "target": target_label,
+        "elapsed_ms": elapsed_ms,
+        "evidence_violations": evidence_violations,
+        "reports": reports,
+    }
+
+    if args.as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        tier2_cnt = sum(1 for r in reports if r["tier2_required"])
+        print(
+            f"=== OKF Rewrite Loss-Check ({mode_label}: {base_label} -> {target_label}, {elapsed_ms} ms) ==="
+        )
+        print(
+            f"Checked: {len(reports)} concept(s) | "
+            f"evidence_violations={len(evidence_violations)} | tier2_required={tier2_cnt}"
+        )
+        for v in evidence_violations:
+            print(
+                f"  [EVIDENCE BLOCKED] {v['path']} ({v['status']}, "
+                f"-{v['deleted_body_lines']}L / -{v['deleted_body_bytes']}B, "
+                f"shingle={v['union_shingle_conservation']}, lost_anchors={v['unaccounted_anchor_count']})"
+            )
+        for r in reports:
+            unacc = sum(len(v) for v in r["unaccounted_anchors"].values())
+            if r["tier2_required"] or unacc > 0 or r["lost_blocks"] or r["exempted_reason"]:
+                tag = "TIER2" if r["tier2_required"] else (r["exempted_reason"] or "ADVISORY")
+                print(
+                    f"  [{tag}] {r['path']} ({r['mutability_before']}, {r['status']}, "
+                    f"del={r['deleted_hunk_bytes']}B/{r['deleted_ratio']*100:.1f}%, "
+                    f"shingle={r['union_shingle_conservation']}, lost_anchors={unacc}, "
+                    f"lost_blocks={len(r['lost_blocks'])})"
+                )
+
+    if evidence_violations:
+        return 1
+    if args.strict_loss and not args.fail_on_evidence_only:
+        for r in reports:
+            if r["exempted_reason"] is not None:
+                continue
+            unacc = sum(len(v) for v in r["unaccounted_anchors"].values())
+            if r["tier2_required"] or unacc > 0 or r["lost_blocks"]:
+                return 1
     return 0
 
 
@@ -1028,6 +2198,42 @@ def main() -> int:
     parser.add_argument("--flat-limit", type=int, default=25)
     parser.add_argument("--max-depth", type=int, default=3)
     parser.add_argument("--cluster-min", type=int, default=5)
+    parser.add_argument(
+        "--loss-check",
+        action="store_true",
+        help="Run deterministic Rewrite Loss-Check (anchor delta, 24-char union shingles, evidence protection)",
+    )
+    parser.add_argument("--base", type=str, default=None, help="Git base ref for --loss-check (default: HEAD)")
+    parser.add_argument("--target", type=str, default=None, help="Git target ref for --loss-check (default: working tree)")
+    parser.add_argument("--staged", action="store_true", help="Compare staged Git index against --base (default: HEAD)")
+    parser.add_argument(
+        "--snapshot",
+        nargs="?",
+        const="__AUTO__",
+        default=None,
+        help="Gitless pre-edit snapshot directory (defaults to latest .desk/backups/YYYYMMDD-HHMMSS)",
+    )
+    parser.add_argument(
+        "--archive-dir",
+        type=Path,
+        default=None,
+        help="Optional external archive directory for union conservation check (defaults to ../archive if present)",
+    )
+    parser.add_argument(
+        "--fail-on-evidence-only",
+        action="store_true",
+        help="Exit 1 only on immutable evidence hard-block violations (ideal for pre-commit hooks)",
+    )
+    parser.add_argument(
+        "--strict-loss",
+        action="store_true",
+        help="Exit 1 on non-exempted Full Loss-Check / Tier 2 findings in addition to evidence violations",
+    )
+    parser.add_argument(
+        "--allow-evidence-edit",
+        action="store_true",
+        help="Explicitly override immutable evidence body deletion hard-block",
+    )
     args = parser.parse_args()
     return run_audit(args)
 

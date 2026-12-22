@@ -51,6 +51,7 @@ jobs:
           uv run --script .agents/skills/okf-generate/scripts/validate.py kb --strict
           uv run --script .agents/skills/okf-consume/scripts/scan.py kb
           uv run --script .agents/skills/okf-garden/scripts/audit_okf.py kb --strict --json
+          uv run --script .agents/skills/okf-garden/scripts/audit_okf.py kb --loss-check --base HEAD --json
           uv run --script .agents/skills/build-harness/scripts/verify_harness.py --diagnose .
 
       - name: Cross-OS Clean-Room E2E Suite
@@ -210,7 +211,12 @@ jobs:
               )
               assert agents_skill_names == FACTORY_SKILLS, f"Unexpected .agents/skills: {agents_skill_names}"
               assert claude_skill_names == FACTORY_SKILLS, f"Unexpected .claude/skills: {claude_skill_names}"
-              print("[E2E 1/9 PASS] 0 symlinks (120000), 0 CRLF, 0 __pycache__, 5 Factory skills mirrored")
+              agents_bytes = len((REPO_ROOT / "AGENTS.md").read_bytes())
+              assert agents_bytes <= 4096, f"AGENTS.md exceeds 4096 bytes: {agents_bytes}"
+              print(
+                  f"[E2E 1/10 PASS] 0 symlinks (120000), 0 CRLF, 0 __pycache__, 5 Factory skills mirrored, "
+                  f"AGENTS.md={agents_bytes} B <= 4096 B"
+              )
 
               runner_temp = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()).resolve()
               e2e_root = runner_temp / f"wdesk-e2e-{os.getpid()}-{uuid.uuid4().hex[:8]}"
@@ -418,7 +424,7 @@ jobs:
                   )
                   assert run([GIT_BIN, "status", "--porcelain"], cwd=factory_clone).stdout.strip() == ""
                   print(
-                      "[E2E 2/9 PASS] Factory untouched, minsu-desk 4 core skills + archive/, "
+                      "[E2E 2/10 PASS] Factory untouched, minsu-desk 4 core skills + archive/, "
                       "OKF v0.3 strict PASS, audit/diagnose PASS, HEAD:CLAUDE.md, live link & atomic rollback OK"
                   )
 
@@ -509,7 +515,7 @@ jobs:
                   )
                   assert conflict_proc.returncode != 0, "Dual conflict must fail non-zero"
                   assert "[CONFLICT]" in (conflict_proc.stderr + conflict_proc.stdout), conflict_proc.stderr
-                  print("[E2E 3/9 PASS] windows-fallback NTFS/hardlink, atomic heal, rollback protection & conflict guard")
+                  print("[E2E 3/10 PASS] windows-fallback NTFS/hardlink, atomic heal, rollback protection & conflict guard")
 
                   # 4. PYTHONIOENCODING=cp949 + OneDrive warning
                   env_cp949 = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
@@ -571,7 +577,7 @@ jobs:
                   )
                   cp949_scan_data = json.loads(cp949_scan_json.stdout)
                   assert len(cp949_scan_data["concepts"]) >= 2, cp949_scan_data
-                  print("[E2E 4/9 PASS] PYTHONIOENCODING=cp949, OneDrive warning, validate.py & scan.py")
+                  print("[E2E 4/10 PASS] PYTHONIOENCODING=cp949, OneDrive warning, validate.py & scan.py")
 
                   # 5. Multiline YAML + OKF v0.3 validate/scan/audit/move_okf dry-run & verify_harness --diagnose
                   multiline_doc = "\n".join(
@@ -721,7 +727,7 @@ jobs:
                   diag_multi_data = json.loads(diag_multi.stdout)
                   assert diag_multi_data["read_only_verified"] is True, diag_multi_data
                   print(
-                      "[E2E 5/9 PASS] Multiline YAML validate.py --strict, scan.py --tag, "
+                      "[E2E 5/10 PASS] Multiline YAML validate.py --strict, scan.py --tag, "
                       "audit_okf.py, move_okf.py dry-run & verify_harness --diagnose"
                   )
 
@@ -762,7 +768,7 @@ jobs:
                   for skill_name in CORE_SKILLS:
                       assert (zip_user_desk / ".agents" / "skills" / skill_name / "SKILL.md").is_file()
                   run([UV_BIN, "run", "--script", "scripts/check_desk.py"], cwd=zip_user_desk)
-                  print("[E2E 6/9 PASS] .zip extraction (no .git) preflight -> provision -> check_desk")
+                  print("[E2E 6/10 PASS] .zip extraction (no .git) preflight -> provision -> check_desk")
 
                   # 7. Windows MCP cmd /c npx auto-wrap
                   dummy_brave_key = "BSA_dummy_key_for_e2e_test"
@@ -788,7 +794,7 @@ jobs:
                   ):
                       assert entry["command"] == "cmd", f"{label}: expected cmd, got {entry}"
                       assert entry["args"][:2] == ["/c", "npx"], f"{label}: expected ['/c', 'npx', ...], got {entry}"
-                  print("[E2E 7/9 PASS] Windows MCP cmd /c npx auto-wrap across all 3 agent configs")
+                  print("[E2E 7/10 PASS] Windows MCP cmd /c npx auto-wrap across all 3 agent configs")
 
                   # 8. pre-commit blocking .env secret literal & Korean RRN
                   leak_file = zip_user_desk / "playground" / "leak.txt"
@@ -815,7 +821,7 @@ jobs:
                   assert rrn_commit.returncode != 0, "pre-commit must block Korean RRN"
                   run([GIT_BIN, "reset", "-q", "HEAD", "--", "playground/rrn.txt"], cwd=zip_user_desk)
                   rrn_file.unlink()
-                  print("[E2E 8/9 PASS] pre-commit blocks .env secret literal and Korean RRN")
+                  print("[E2E 8/10 PASS] pre-commit blocks .env secret literal and Korean RRN")
 
                   # 9. pre-push guard, ALLOW_TEMPLATE_RELEASE_PUSH=1 override, bare repo push & 2nd-PC clone
                   remotes_dir = e2e_root / "remotes"
@@ -866,12 +872,221 @@ jobs:
                   )
                   run([UV_BIN, "run", "--script", "scripts/sync_desk.py", "--init"], cwd=second_pc)
                   run([UV_BIN, "run", "--script", "scripts/check_desk.py"], cwd=second_pc)
-                  print("[E2E 9/9 PASS] pre-push guard, release override, bare repo push & 2nd-PC clone self-heal")
+                  print("[E2E 9/10 PASS] pre-push guard, release override, bare repo push & 2nd-PC clone self-heal")
+
+                  # 10. Gate K1: audit_okf.py --loss-check (pass + evidence hard-block + pre-commit) & move_okf.py snapshot
+                  clean_loss = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/okf-garden/scripts/audit_okf.py",
+                          "kb",
+                          "--loss-check",
+                          "--base",
+                          "HEAD",
+                          "--json",
+                      ],
+                      cwd=zip_user_desk,
+                  )
+                  clean_loss_data = json.loads(clean_loss.stdout)
+                  assert clean_loss_data["mode"] == "git", clean_loss_data
+                  assert clean_loss_data["evidence_violations"] == [], clean_loss_data
+
+                  tracking_files = sorted((zip_user_desk / "kb" / "tracking").glob("*-work-tracking.md"))
+                  assert tracking_files, "Expected seeded tracking concept in zip_user_desk/kb/tracking/"
+                  tracking_file = tracking_files[0]
+                  tracking_rel = tracking_file.relative_to(zip_user_desk / "kb").as_posix()
+                  tracking_orig = tracking_file.read_text(encoding="utf-8")
+                  fm_end = tracking_orig.find("\n---\n", 4)
+                  assert fm_end != -1, "Tracking concept missing YAML frontmatter terminator"
+                  truncated_tracking = (
+                      tracking_orig[: fm_end + 5]
+                      + "\n# Truncated Tracking\n\nSynthetic evidence truncation test.\n"
+                  )
+                  tracking_file.write_text(truncated_tracking, encoding="utf-8", newline="\n")
+                  run([GIT_BIN, "add", f"kb/{tracking_rel}"], cwd=zip_user_desk)
+
+                  ev_block = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/okf-garden/scripts/audit_okf.py",
+                          "kb",
+                          "--loss-check",
+                          "--staged",
+                          "--fail-on-evidence-only",
+                          "--json",
+                      ],
+                      cwd=zip_user_desk,
+                      expect_ok=False,
+                  )
+                  assert ev_block.returncode == 1, (
+                      f"Expected exit 1 on evidence truncation, got {ev_block.returncode}: "
+                      f"{ev_block.stdout}\n{ev_block.stderr}"
+                  )
+                  ev_block_data = json.loads(ev_block.stdout)
+                  assert len(ev_block_data["evidence_violations"]) == 1, ev_block_data
+                  assert ev_block_data["evidence_violations"][0]["path"] == tracking_rel, ev_block_data
+
+                  ev_commit = run(
+                      [GIT_BIN, "commit", "-m", "test: should block evidence truncation"],
+                      cwd=zip_user_desk,
+                      expect_ok=False,
+                  )
+                  assert ev_commit.returncode != 0, "pre-commit must block destructive evidence edit"
+                  assert "EVIDENCE BLOCKED" in (ev_commit.stderr + ev_commit.stdout), (
+                      ev_commit.stderr + ev_commit.stdout
+                  )
+
+                  ev_override = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/okf-garden/scripts/audit_okf.py",
+                          "kb",
+                          "--loss-check",
+                          "--staged",
+                          "--allow-evidence-edit",
+                          "--json",
+                      ],
+                      cwd=zip_user_desk,
+                  )
+                  ev_override_data = json.loads(ev_override.stdout)
+                  assert ev_override_data["evidence_violations"] == [], ev_override_data
+                  assert ev_override_data["reports"][0]["exempted_reason"] == "allow-evidence-edit", ev_override_data
+
+                  tracking_file.write_text(tracking_orig, encoding="utf-8", newline="\n")
+                  run([GIT_BIN, "reset", "-q", "HEAD", "--", f"kb/{tracking_rel}"], cwd=zip_user_desk)
+                  restored_loss = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/okf-garden/scripts/audit_okf.py",
+                          "kb",
+                          "--loss-check",
+                          "--staged",
+                          "--fail-on-evidence-only",
+                          "--json",
+                      ],
+                      cwd=zip_user_desk,
+                  )
+                  assert json.loads(restored_loss.stdout)["evidence_violations"] == []
+
+                  gitless_desk = e2e_root / "gitless-desk"
+                  (gitless_desk / ".desk").mkdir(parents=True, exist_ok=True)
+                  (gitless_desk / ".desk" / "mode.json").write_text(
+                      '{"mode": "gitless", "gitless": true}\n', encoding="utf-8", newline="\n"
+                  )
+                  shutil.copytree(zip_user_desk / "kb", gitless_desk / "kb")
+                  shutil.copytree(zip_user_desk / ".agents" / "skills", gitless_desk / ".agents" / "skills")
+
+                  snap1_proc = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/okf-garden/scripts/move_okf.py",
+                          "snapshot",
+                          "kb",
+                          tracking_rel,
+                          "--json",
+                      ],
+                      cwd=gitless_desk,
+                  )
+                  snap1 = json.loads(snap1_proc.stdout)
+                  assert snap1["operation"] == "snapshot" and snap1["files_saved"] == 1, snap1
+                  snap1_dir = Path(snap1["snapshot_dir"])
+                  assert (snap1_dir / "manifest.json").is_file(), f"Missing manifest.json in {snap1_dir}"
+                  assert (snap1_dir / "kb" / tracking_rel).is_file(), f"Missing snapshotted file in {snap1_dir}"
+
+                  gl_pass = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/okf-garden/scripts/audit_okf.py",
+                          "kb",
+                          "--loss-check",
+                          "--json",
+                      ],
+                      cwd=gitless_desk,
+                  )
+                  gl_pass_data = json.loads(gl_pass.stdout)
+                  assert gl_pass_data["mode"] == "snapshot", gl_pass_data
+                  assert gl_pass_data["evidence_violations"] == [], gl_pass_data
+
+                  gl_tracking = gitless_desk / "kb" / tracking_rel
+                  gl_tracking.write_text(truncated_tracking, encoding="utf-8", newline="\n")
+                  gl_block = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/okf-garden/scripts/audit_okf.py",
+                          "kb",
+                          "--loss-check",
+                          "--snapshot",
+                          "--fail-on-evidence-only",
+                          "--json",
+                      ],
+                      cwd=gitless_desk,
+                      expect_ok=False,
+                  )
+                  assert gl_block.returncode == 1, (
+                      f"Expected exit 1 in Gitless snapshot loss-check, got {gl_block.returncode}"
+                  )
+                  gl_block_data = json.loads(gl_block.stdout)
+                  assert gl_block_data["mode"] == "snapshot", gl_block_data
+                  assert len(gl_block_data["evidence_violations"]) == 1, gl_block_data
+
+                  run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/okf-garden/scripts/move_okf.py",
+                          "snapshot",
+                          "kb",
+                          tracking_rel,
+                          "--max-backups",
+                          "2",
+                          "--json",
+                      ],
+                      cwd=gitless_desk,
+                  )
+                  snap3 = json.loads(
+                      run(
+                          [
+                              UV_BIN,
+                              "run",
+                              "--script",
+                              ".agents/skills/okf-garden/scripts/move_okf.py",
+                              "snapshot",
+                              "kb",
+                              tracking_rel,
+                              "--max-backups",
+                              "2",
+                              "--json",
+                          ],
+                          cwd=gitless_desk,
+                      ).stdout
+                  )
+                  assert len(snap3["pruned_backups"]) == 1, snap3
+                  remaining_snaps = [p for p in (gitless_desk / ".desk" / "backups").iterdir() if p.is_dir()]
+                  assert len(remaining_snaps) == 2, remaining_snaps
+                  print(
+                      "[E2E 10/10 PASS] Gate K1 audit_okf.py --loss-check (pass + evidence hard-block + pre-commit) "
+                      "& move_okf.py snapshot regression"
+                  )
               finally:
                   rmtree_force(e2e_root)
 
 
           if __name__ == "__main__":
               main()
-              print("=== ALL 9 CROSS-OS E2E CHECKS PASSED ===")
+              print("=== ALL 10 CROSS-OS E2E CHECKS PASSED ===")
           PY

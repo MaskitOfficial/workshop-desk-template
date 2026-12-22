@@ -120,9 +120,11 @@ Tell the user:
 ## Update an existing bundle
 
 1. Change only what your sources support. Keep the other content and its exact form.
-2. For active evergreen summary or hub concepts whose history is protected by Git, rewrite outdated sections in place to reflect current truth rather than stacking dated callout patches at the top. In Gitless workspaces (no `.git` directory or `.desk/mode.json` indicating Gitless mode), save a pre-edit snapshot under `.desk/backups/YYYYMMDD-HHMMSS/` and obtain explicit user approval before overwriting or retiring content.
-3. Update `generated.at` only for a change in meaning.
-4. Keep each `verified` entry. A verification counts only when it is not older than `generated.at`, so a change in meaning needs a new verification. Tell the user.
+2. **Extract-Before-Compress:** Never compress or summarize primary evidence concepts (transcripts, dated snapshots, or concepts marked as immutable evidence) in place. For active evergreen summary or hub concepts whose history is protected by Git, extract any unarchived primary records into linked spoke concepts (or an external archive) *before* rewriting outdated sections in place rather than stacking dated callout patches at the top.
+3. **Gitless pre-edit snapshot:** In Gitless workspaces (no `.git` directory or `.desk/mode.json` indicating Gitless mode), run `okf-garden/scripts/move_okf.py snapshot <bundle-root> <file>...` (when `okf-garden` is installed, or otherwise save a pre-edit copy under `.desk/backups/YYYYMMDD-HHMMSS/`) and obtain explicit user approval before overwriting or retiring content.
+4. **Post-edit loss verification:** After substantive updates or rewrites, when `okf-garden` is installed, run `uv run --script <skills-dir>/okf-garden/scripts/audit_okf.py <bundle-root> --loss-check --base HEAD` (or `--snapshot` in Gitless workspaces) to confirm no primary evidence, canonical links, or numerical anchors were silently dropped.
+5. Update `generated.at` only for a change in meaning.
+6. Keep each `verified` entry. A verification counts only when it is not older than `generated.at`, so a change in meaning needs a new verification. Tell the user.
 
 ## Profile-scoped UX and gardening delegation
 

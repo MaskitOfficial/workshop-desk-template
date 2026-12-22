@@ -25,7 +25,7 @@ Factory integrity & settings lock) without modifying disk or requiring `.env`.
 
 Pre-Commit Mode (`--pre-commit`):
 Inspects staged files and index modes (`120000` symlinks, forbidden files, `GEMINI.md`, `.agents/departments/`,
-secrets, Korean RRN, Factory skill mirror parity OR Active Desk `.claude/skills` & `CLAUDE.md` guard, OKF validation on `kb/`).
+secrets, Korean RRN, Factory skill mirror parity OR Active Desk `.claude/skills` & `CLAUDE.md` guard, OKF validation & Rewrite Loss-Check evidence guard on `kb/`).
 """
 
 from __future__ import annotations
@@ -837,6 +837,58 @@ def check_okf_bundle(desk_root: Path) -> dict[str, Any]:
     }
 
 
+def check_okf_loss_staged(desk_root: Path) -> dict[str, Any]:
+    kb_dir = desk_root / "kb"
+    auditor = desk_root / ".agents" / "skills" / "okf-garden" / "scripts" / "audit_okf.py"
+    if not kb_dir.is_dir() or not auditor.is_file():
+        return {
+            "status": "SKIP",
+            "evidence_violations": [],
+            "detail": "audit_okf.py or kb/ missing; skipped staged loss-check.",
+        }
+
+    uv_bin = resolve_binary("uv") or "uv"
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    rc, out, err = run_cmd(
+        [
+            uv_bin,
+            "run",
+            "--script",
+            str(auditor),
+            "kb",
+            "--loss-check",
+            "--staged",
+            "--fail-on-evidence-only",
+            "--json",
+        ],
+        cwd=desk_root,
+        timeout=120,
+        env=env,
+    )
+    try:
+        parsed = json.loads(out)
+    except json.JSONDecodeError:
+        return {
+            "status": "FAIL",
+            "evidence_violations": [],
+            "detail": (err or out or f"audit_okf.py --loss-check exited with {rc}").strip(),
+        }
+
+    violations = parsed.get("evidence_violations", [])
+    if not isinstance(violations, list):
+        violations = []
+    passed = rc == 0 and len(violations) == 0
+    return {
+        "status": "PASS" if passed else "FAIL",
+        "evidence_violations": violations,
+        "detail": (
+            f"OKF Rewrite Loss-Check (staged): {len(violations)} evidence violation(s)"
+            if rc in {0, 1}
+            else (err or out or f"audit_okf.py --loss-check exited with {rc}").strip()
+        ),
+    }
+
+
 def check_factory_assets(desk_root: Path) -> dict[str, Any]:
     if not is_factory_mode(desk_root):
         return {"status": "PASS", "mode": "active-desk", "issues": []}
@@ -988,6 +1040,18 @@ def run_pre_commit_checks(desk_root: Path) -> dict[str, Any]:
                 code = str(finding.get("code", "")).strip()
                 tag = f"{level_raw.upper()} {code}".strip()
                 issues.append(f"  - [{tag}] {finding.get('path')}: {finding.get('message')}")
+
+        loss_r = check_okf_loss_staged(desk_root)
+        if loss_r["status"] == "FAIL":
+            issues.append(f"OKF Rewrite Loss-Check blocked commit ({loss_r['detail']})")
+            for viol in loss_r.get("evidence_violations", []):
+                issues.append(
+                    f"  - [EVIDENCE BLOCKED] {viol.get('path')} "
+                    f"({viol.get('status')}, -{viol.get('deleted_body_lines')}L / "
+                    f"-{viol.get('deleted_body_bytes')}B, "
+                    f"shingle={viol.get('union_shingle_conservation')}, "
+                    f"lost_anchors={viol.get('unaccounted_anchor_count')}): {viol.get('reason')}"
+                )
 
     return {
         "mode": "pre-commit",

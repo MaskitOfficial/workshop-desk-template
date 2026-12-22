@@ -14,7 +14,7 @@
     "SKILL.md": {
       "upstream_path": "skills/okf-generate/SKILL.md",
       "upstream_sha256": "ac0b0105b71b300c2c2a75d36846b0aeeb14630d5c4a2db98cec3563ee98d0af",
-      "vendored_sha256": "f8831bf41872c9e9f438223bdf94a2c508eafe980a903067b395d260c93b0680",
+      "vendored_sha256": "0453c81ceaf22e0208d1b820681b0b6653f8619c7f35c264cd6a7117dca62241",
       "modified": true
     },
     "references/attested-computations.md": {
@@ -68,6 +68,11 @@
       "id": "P3-profile-ux-and-garden-delegation",
       "file": "SKILL.md",
       "summary": "Allow profile-scoped plain-language UX in routine non-audit responses and delegate holistic health audits, soft budgets, inbound backlinks, batch moves, and external log rotation to okf-garden."
+    },
+    {
+      "id": "P4-extract-before-compress-and-loss-check",
+      "file": "SKILL.md",
+      "summary": "Add Extract-Before-Compress protection for primary evidence, Gitless move_okf.py snapshot pre-edit backup, and post-edit audit_okf.py --loss-check verification when okf-garden is installed."
     }
   ]
 }

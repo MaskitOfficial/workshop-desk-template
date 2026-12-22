@@ -125,11 +125,17 @@ def _detect_history_context(bundle_root: Path) -> tuple[str, Path, Path]:
     if mode_file.is_file():
         try:
             cfg = json.loads(mode_file.read_text(encoding="utf-8"))
-            if str(cfg.get("mode", "")).lower() == "gitless" or cfg.get("git") is False:
+            if (
+                str(cfg.get("mode", "")).lower() == "gitless"
+                or cfg.get("git") is False
+                or cfg.get("gitless") is True
+            ):
                 return "gitless", desk_root, desk_root
         except Exception:
             pass
     if shutil.which("git") is None:
+        return "gitless", desk_root, desk_root
+    if not (desk_root / ".git").exists() and not (bundle_root / ".git").exists():
         return "gitless", desk_root, desk_root
     proc = subprocess.run(
         ["git", "-C", str(bundle_root), "rev-parse", "--show-toplevel"],
@@ -1346,6 +1352,137 @@ def cmd_rotate_log(args: argparse.Namespace) -> int:
     return 0
 
 
+def _has_symlink_ancestor(path: Path, stop_root: Path) -> bool:
+    cur = path
+    stop_resolved = stop_root.resolve()
+    while True:
+        if _is_symlink_or_reparse(cur):
+            return True
+        if cur.resolve(strict=False) == stop_resolved or cur.parent == cur:
+            break
+        cur = cur.parent
+    return False
+
+
+def _rotate_backup_dirs(backups_root: Path, max_backups: int) -> list[str]:
+    if max_backups < 1 or not backups_root.is_dir() or _is_symlink_or_reparse(backups_root):
+        return []
+    snap_re = re.compile(r"^\d{8}-\d{6}(?:-\d+)?$")
+    dirs: list[Path] = []
+    for entry in os.scandir(backups_root):
+        p = Path(entry.path)
+        if _is_symlink_or_reparse(p):
+            continue
+        if entry.is_dir(follow_symlinks=False) and snap_re.match(entry.name):
+            dirs.append(p)
+    dirs.sort(key=lambda p: p.name, reverse=True)
+    pruned: list[str] = []
+    for old_dir in dirs[max_backups:]:
+        shutil.rmtree(old_dir)
+        pruned.append(old_dir.name)
+    return pruned
+
+
+def cmd_snapshot(args: argparse.Namespace) -> int:
+    bundle_root = args.bundle_root.expanduser().resolve()
+    if not bundle_root.is_dir() or _is_symlink_or_reparse(bundle_root):
+        print(f"Error: invalid bundle root: {bundle_root}", file=sys.stderr)
+        return 1
+    desk_root = bundle_root if (bundle_root / ".desk").is_dir() else bundle_root.parent
+    desk_dir = desk_root / ".desk"
+    backups_root = desk_dir / "backups"
+    if _is_symlink_or_reparse(desk_dir) or _is_symlink_or_reparse(backups_root):
+        print("Error: symlink detected at .desk or .desk/backups.", file=sys.stderr)
+        return 1
+
+    resolved_files: list[tuple[Path, str]] = []
+    seen_rels: set[str] = set()
+    for raw_f in args.files:
+        p = Path(raw_f)
+        if not p.is_absolute():
+            cand = bundle_root / p
+            if not cand.exists() and (desk_root / p).exists():
+                cand = desk_root / p
+            p = cand
+        if _is_symlink_or_reparse(p):
+            print(f"Error: refusing to snapshot symlink/reparse point: {raw_f}", file=sys.stderr)
+            return 1
+        p_abs = p.resolve(strict=False)
+        try:
+            rel_posix = _nfc(p_abs.relative_to(bundle_root).as_posix())
+        except ValueError:
+            print(f"Error: target '{raw_f}' is outside bundle root '{bundle_root}'.", file=sys.stderr)
+            return 1
+        if _has_symlink_ancestor(bundle_root / rel_posix, bundle_root):
+            print(f"Error: symlink ancestor detected for target: {raw_f}", file=sys.stderr)
+            return 1
+        if not p_abs.is_file():
+            print(f"Error: file not found: {raw_f}", file=sys.stderr)
+            return 1
+        if rel_posix not in seen_rels:
+            seen_rels.add(rel_posix)
+            resolved_files.append((p_abs, rel_posix))
+
+    backups_root.mkdir(parents=True, exist_ok=True)
+    base_stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = base_stamp
+    seq = 1
+    while (backups_root / stamp).exists():
+        stamp = f"{base_stamp}-{seq:02d}"
+        seq += 1
+
+    snap_dir = backups_root / stamp
+    snap_dir.mkdir(parents=True, exist_ok=False)
+    manifest_files: list[dict[str, str]] = []
+    for src_abs, rel_posix in resolved_files:
+        dst = snap_dir / bundle_root.name / rel_posix
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_abs, dst)
+        manifest_files.append(
+            {
+                "rel": rel_posix,
+                "original": str(src_abs),
+                "backup": str(dst),
+            }
+        )
+
+    (snap_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "timestamp": stamp,
+                "operation": "snapshot",
+                "bundle_name": bundle_root.name,
+                "bundle_root": str(bundle_root),
+                "files": manifest_files,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    pruned = _rotate_backup_dirs(backups_root, args.max_backups)
+    report = {
+        "operation": "snapshot",
+        "timestamp": stamp,
+        "snapshot_dir": str(snap_dir),
+        "bundle_name": bundle_root.name,
+        "files_saved": len(manifest_files),
+        "files": [m["rel"] for m in manifest_files],
+        "pruned_backups": pruned,
+    }
+    if args.as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"Saved pre-edit snapshot ({len(manifest_files)} file(s)) to {snap_dir}"
+            + (f" (rotated {len(pruned)} old backup(s))" if pruned else "")
+        )
+    return 0
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -1382,11 +1519,22 @@ def main() -> int:
     p_rot.add_argument("--apply", action="store_true", help="Apply changes (default is dry-run).")
     p_rot.add_argument("--json", action="store_true", dest="as_json")
 
+    p_snap = sub.add_parser(
+        "snapshot",
+        help="Save a pre-edit snapshot under .desk/backups/YYYYMMDD-HHMMSS/ for Gitless Rewrite Loss-Check.",
+    )
+    p_snap.add_argument("bundle_root", type=Path)
+    p_snap.add_argument("files", nargs="+", help="Concept file paths to snapshot (relative to bundle_root or workspace).")
+    p_snap.add_argument("--max-backups", type=int, default=20, help="Maximum backup snapshots to retain (default: 20).")
+    p_snap.add_argument("--json", action="store_true", dest="as_json")
+
     args = parser.parse_args()
     if args.command == "move":
         return cmd_move(args)
     if args.command == "rotate-log":
         return cmd_rotate_log(args)
+    if args.command == "snapshot":
+        return cmd_snapshot(args)
     return 1
 
 
