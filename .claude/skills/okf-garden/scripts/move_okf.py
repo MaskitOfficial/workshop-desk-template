@@ -170,14 +170,24 @@ def _check_git_clean(git_root: Path, bundle_root: Path) -> tuple[bool, str]:
 
 
 def _create_gitless_backup(
-    workspace_root: Path, files_to_backup: list[Path], operation: str
+    workspace_root: Path, files_to_backup: list[Path], operation: str, max_backups: int = 20
 ) -> Path:
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup_dir = workspace_root / ".desk" / "backups" / stamp
-    backup_dir.mkdir(parents=True, exist_ok=True)
+    desk_dir = workspace_root / ".desk"
+    backups_root = desk_dir / "backups"
+    if _is_symlink_or_reparse(desk_dir) or _is_symlink_or_reparse(backups_root):
+        raise RuntimeError("Symlink/reparse point detected at .desk or .desk/backups.")
+    backups_root.mkdir(parents=True, exist_ok=True)
+    base_stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = base_stamp
+    seq = 1
+    while (backups_root / stamp).exists():
+        stamp = f"{base_stamp}-{seq:02d}"
+        seq += 1
+    backup_dir = backups_root / stamp
+    backup_dir.mkdir(parents=True, exist_ok=False)
     manifest: list[dict[str, str]] = []
     for src in sorted(set(files_to_backup)):
-        if not src.is_file():
+        if not src.is_file() or _is_symlink_or_reparse(src):
             continue
         try:
             rel = src.resolve().relative_to(workspace_root.resolve())
@@ -201,6 +211,7 @@ def _create_gitless_backup(
         encoding="utf-8",
         newline="\n",
     )
+    _rotate_backup_dirs(backups_root, max_backups)
     return backup_dir
 
 
@@ -1384,10 +1395,11 @@ def _rotate_backup_dirs(backups_root: Path, max_backups: int) -> list[str]:
 
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
-    bundle_root = args.bundle_root.expanduser().resolve()
-    if not bundle_root.is_dir() or _is_symlink_or_reparse(bundle_root):
-        print(f"Error: invalid bundle root: {bundle_root}", file=sys.stderr)
+    raw_bundle = args.bundle_root.expanduser()
+    if _is_symlink_or_reparse(raw_bundle) or not raw_bundle.is_dir():
+        print(f"Error: invalid or symlink bundle root: {raw_bundle}", file=sys.stderr)
         return 1
+    bundle_root = raw_bundle.resolve()
     desk_root = bundle_root if (bundle_root / ".desk").is_dir() else bundle_root.parent
     desk_dir = desk_root / ".desk"
     backups_root = desk_dir / "backups"

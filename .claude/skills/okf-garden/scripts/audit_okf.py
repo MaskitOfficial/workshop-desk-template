@@ -90,7 +90,12 @@ KRW_COMPOUND_RE = re.compile(
 )
 KRW_MAN_RE = re.compile(r"(?<!\d)(\d[\d,]*(?:\.\d+)?)\s*\ub9cc\s*\uc6d0")
 KRW_WON_RE = re.compile(r"(?<!\d)(\d{1,3}(?:,\d{3})+|\d{5,})\s*\uc6d0")
-USD_RANGE_RE = re.compile(r"\$\s*(\d[\d,]*(?:\.\d+)?)(?:\s*[~\-–—]\s*\$?\s*(\d[\d,]*(?:\.\d+)?))?")
+LATEX_MATH_SPAN_RE = re.compile(
+    r"(?<!\\)\$(?:\\[A-Za-z]+[^$\n]*|[A-Za-z][A-Za-z0-9_^{}()\\ ]*)\$"
+)
+USD_RANGE_RE = re.compile(
+    r"(?<![A-Za-z0-9_/])\$(?!\s)(\d[\d,]*(?:\.\d+)?)(?:\s*[~\-–—]\s*\$?(?!\s)(\d[\d,]*(?:\.\d+)?))?"
+)
 USD_CODE_RE = re.compile(r"\bUSD\s*(\d[\d,]*(?:\.\d+)?)", re.IGNORECASE)
 HEADING_H23_RE = re.compile(r"^(#{2,3})\s+(.*)$")
 SHINGLE_STRIP_MD_RE = re.compile(r"[#*_`>|~]+")
@@ -296,8 +301,13 @@ def _mask_inline_code_line(line: str) -> str:
     return "".join(out)
 
 
-def _strip_code_lines(lines: list[str]) -> list[tuple[int, str]]:
-    """Return list of (0-based line offset, masked line) skipping fenced blocks."""
+def _strip_code_lines(lines: list[str], mask_inline: bool = True) -> list[tuple[int, str]]:
+    """Return list of (0-based line offset, processed line) skipping fenced blocks.
+
+    When mask_inline=True (default), inline backtick spans are masked for Markdown
+    link/footnote parsing. When mask_inline=False, inline backtick delimiters are
+    unwrapped while preserving their text for prose anchor extraction (money/dates/%).
+    """
     cleaned: list[tuple[int, str]] = []
     in_fence = False
     fence_char = ""
@@ -313,7 +323,10 @@ def _strip_code_lines(lines: list[str]) -> list[tuple[int, str]]:
                     fence_char = marker[0]
                     fence_len = len(marker)
                     continue
-            cleaned.append((idx, _mask_inline_code_line(line)))
+            if mask_inline:
+                cleaned.append((idx, _mask_inline_code_line(line)))
+            else:
+                cleaned.append((idx, re.sub(r"`+", "", line)))
         else:
             mc = FENCE_CLOSE_RE.match(line)
             if mc:
@@ -1287,14 +1300,15 @@ def _extract_money_tokens(text: str) -> set[str]:
         if val > 0:
             tokens.add(f"KRW:{val}")
 
-    for m in USD_RANGE_RE.finditer(text):
+    usd_text = LATEX_MATH_SPAN_RE.sub(" ", text)
+    for m in USD_RANGE_RE.finditer(usd_text):
         v1 = m.group(1).replace(",", "")
         tokens.add(f"USD:{v1.rstrip('0').rstrip('.') if '.' in v1 else v1}")
         if m.group(2):
             v2 = m.group(2).replace(",", "")
             tokens.add(f"USD:{v2.rstrip('0').rstrip('.') if '.' in v2 else v2}")
 
-    for m in USD_CODE_RE.finditer(text):
+    for m in USD_CODE_RE.finditer(usd_text):
         v = m.group(1).replace(",", "")
         tokens.add(f"USD:{v.rstrip('0').rstrip('.') if '.' in v else v}")
 
@@ -1309,7 +1323,8 @@ def _extract_anchor_sets(
     workspace_root: Path,
 ) -> dict[str, Any]:
     body_text = "\n".join(body_lines)
-    non_code_text = "\n".join(ln for _, ln in _strip_code_lines(body_lines))
+    non_code_text = "\n".join(ln for _, ln in _strip_code_lines(body_lines, mask_inline=True))
+    anchor_prose_text = "\n".join(ln for _, ln in _strip_code_lines(body_lines, mask_inline=False))
     full_for_urls = body_text
     if isinstance(meta, dict):
         for _, raw_ref in _extract_frontmatter_refs(meta):
@@ -1320,10 +1335,10 @@ def _extract_anchor_sets(
     )
     footnotes = {m.group(1) for m in FOOTNOTE_REF_RE.finditer(non_code_text)}
     ids = {m.group(0) for m in PLATFORM_ID_RE.finditer(body_text)}
-    money = _extract_money_tokens(non_code_text)
-    dates = set(ISO_DATE_RE.findall(non_code_text))
-    percents = set(PERCENT_RE.findall(non_code_text))
-    neg_count = len(NEGATION_RE.findall(non_code_text))
+    money = _extract_money_tokens(anchor_prose_text)
+    dates = set(ISO_DATE_RE.findall(anchor_prose_text))
+    percents = set(PERCENT_RE.findall(anchor_prose_text))
+    neg_count = len(NEGATION_RE.findall(anchor_prose_text))
     status_val = str((meta or {}).get("status") or "stable").strip().lower()
     return {
         "urls": urls,
@@ -1682,7 +1697,7 @@ def run_loss_check(args: argparse.Namespace, bundle_root: Path) -> int:
             return 2
         bundle_pathspec = "." if rel_bundle_git in {"", "."} else rel_bundle_git
 
-        # Verify base ref (gracefully handle unborn HEAD when --staged)
+        # Verify base ref (gracefully handle unborn HEAD when base_label == "HEAD")
         base_exists = True
         chk_base = subprocess.run(
             ["git", "-C", str(git_root), "rev-parse", "--verify", f"{base_label}^{{commit}}"],
@@ -1693,8 +1708,36 @@ def run_loss_check(args: argparse.Namespace, bundle_root: Path) -> int:
             check=False,
         )
         if chk_base.returncode != 0:
-            if args.staged and args.base is None:
+            is_unborn = False
+            if base_label == "HEAD" and not args.target:
+                rev_any = subprocess.run(
+                    ["git", "-C", str(git_root), "rev-list", "-n", "1", "--all"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                is_unborn = (rev_any.returncode == 0 and rev_any.stdout.strip() == "")
+            if is_unborn:
                 base_exists = False
+                if not args.staged:
+                    payload = {
+                        "mode": "git",
+                        "base": None,
+                        "target": target_label,
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                        "evidence_violations": [],
+                        "reports": [],
+                    }
+                    if args.as_json:
+                        print(json.dumps(payload, ensure_ascii=False, indent=2))
+                    else:
+                        print(
+                            f"Rewrite Loss-Check (unborn HEAD -> {target_label}): "
+                            f"0 modified/deleted concepts checked ({payload['elapsed_ms']} ms)."
+                        )
+                    return 0
             else:
                 print(f"Error: invalid git base ref '{base_label}'.", file=sys.stderr)
                 return 2

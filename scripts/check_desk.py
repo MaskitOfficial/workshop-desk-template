@@ -840,11 +840,17 @@ def check_okf_bundle(desk_root: Path) -> dict[str, Any]:
 def check_okf_loss_staged(desk_root: Path) -> dict[str, Any]:
     kb_dir = desk_root / "kb"
     auditor = desk_root / ".agents" / "skills" / "okf-garden" / "scripts" / "audit_okf.py"
-    if not kb_dir.is_dir() or not auditor.is_file():
+    if not kb_dir.is_dir():
         return {
-            "status": "SKIP",
+            "status": "FAIL",
             "evidence_violations": [],
-            "detail": "audit_okf.py or kb/ missing; skipped staged loss-check.",
+            "detail": "kb/ directory is missing.",
+        }
+    if not auditor.is_file():
+        return {
+            "status": "FAIL",
+            "evidence_violations": [],
+            "detail": "audit_okf.py is missing (fail-closed).",
         }
 
     uv_bin = resolve_binary("uv") or "uv"
@@ -970,14 +976,39 @@ def run_pre_commit_checks(desk_root: Path) -> dict[str, Any]:
         if len(parts) >= 2 and parts[1] == "120000":
             issues.append(f"Staged symlink prohibited (mode 120000): {path_part}")
 
-    rc_all, out_all, _ = run_cmd(["git", "diff", "--cached", "--name-only"], cwd=desk_root)
-    all_staged = [p.strip() for p in out_all.splitlines() if p.strip()] if rc_all == 0 else []
-
-    rc_acmr, out_acmr, _ = run_cmd(
-        ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+    rc_all, out_all_bytes, err_all = run_cmd_bytes(
+        ["git", "diff", "--cached", "--no-renames", "-z", "--name-only"],
         cwd=desk_root,
     )
-    acmr_staged = [p.strip() for p in out_acmr.splitlines() if p.strip()] if rc_acmr == 0 else []
+    if rc_all != 0:
+        return {
+            "status": "FAIL",
+            "overall_pass": False,
+            "issues": [f"git diff --cached --no-renames -z --name-only failed: {err_all.strip()}"],
+        }
+    all_staged = [
+        tok.decode("utf-8", errors="replace")
+        for tok in out_all_bytes.split(b"\x00")
+        if tok
+    ]
+
+    rc_acmr, out_acmr_bytes, err_acmr = run_cmd_bytes(
+        ["git", "diff", "--cached", "--no-renames", "-z", "--name-only", "--diff-filter=ACMR"],
+        cwd=desk_root,
+    )
+    if rc_acmr != 0:
+        return {
+            "status": "FAIL",
+            "overall_pass": False,
+            "issues": [
+                f"git diff --cached --no-renames -z --name-only --diff-filter=ACMR failed: {err_acmr.strip()}"
+            ],
+        }
+    acmr_staged = [
+        tok.decode("utf-8", errors="replace")
+        for tok in out_acmr_bytes.split(b"\x00")
+        if tok
+    ]
     acmr_set = set(acmr_staged)
 
     if "CLAUDE.md" in all_staged and "CLAUDE.md" not in acmr_set:
@@ -1042,7 +1073,7 @@ def run_pre_commit_checks(desk_root: Path) -> dict[str, Any]:
                 issues.append(f"  - [{tag}] {finding.get('path')}: {finding.get('message')}")
 
         loss_r = check_okf_loss_staged(desk_root)
-        if loss_r["status"] == "FAIL":
+        if loss_r["status"] != "PASS":
             issues.append(f"OKF Rewrite Loss-Check blocked commit ({loss_r['detail']})")
             for viol in loss_r.get("evidence_violations", []):
                 issues.append(

@@ -28,5 +28,5 @@
    - Factory Mode는 Windows 비관리자 `.zip`·`git clone` 1턴 기동을 위해 심볼릭 링크 `0`건(`CLAUDE.md` = `@AGENTS.md`, `.claude/skills/` = `.agents/skills/` 물리 미러; `GEMINI.md`·`.agents/departments/` 금지)을 유지하며 스킬 수정 시 `uv run --script scripts/sync_desk.py`로 동기화합니다.
    - 파생 `../<slug>-desk`는 OS 네이티브 링크(macOS 심볼릭 링크 / Windows Junction + Hardlink 자동 복구 + Git `HEAD` `@AGENTS.md` `--skip-worktree`)로 자동 전환됩니다.
 6. **OKF 비손실 큐레이션 & Rewrite Loss-Check (`Evidence` vs. `Synthesis`)**:
-   - `evidence` 원천 문서(트래킹 · 녹취 · 감사 등)는 요약 압축을 금지하고, `synthesis` 허브(`overview.md`)만 **선분리 후압축(Extract-Before-Compress)** 원칙으로 미보존 원천을 Spoke·`archive/`에 분리한 뒤 덮어씁니다.
+   - `evidence` 원천 문서(트래킹 · 녹취 · 감사 등)는 요약 압축을 금지하고, `synthesis` 허브(`overview.md`)만 **선분리 후압축(Extract-Before-Compress)** 원칙으로 미보존 원천을 Spoke·`archive/`에 분리한 뒤 덮어씁니다 (대규모 재작성 시 `Extract` 기본값 + 삭제 전 3줄 일상어 Yes/No 확인).
    - `kb/` 편집 · 커밋 시 `uv run --script .agents/skills/okf-garden/scripts/audit_okf.py kb --loss-check`로 앵커 · 원천 손실을 검증합니다 (`pre-commit`은 `evidence` 삭제를 하드 차단).
