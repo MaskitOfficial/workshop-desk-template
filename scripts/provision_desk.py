@@ -3,25 +3,26 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Immutable Factory Spawner for Personal Agentic Workspace (workshop-desk-template v1.0.0).
+"""Immutable Factory Spawner for Personal Agentic Workspace (workshop-desk-template v1.1.0).
 
 Spawns a brand-new sibling workspace (`../<slug>-desk`) from the immutable
 `workshop-desk-template` factory without modifying a single byte inside the
 template directory:
 
-1. Copies clean runtime files & OKF v0.1 skills (excluding `.git/`, `.env`,
-   `setup-desk/`, `.claude/skills/`, `scripts/provision_desk.py`, and template
-   `AGENTS.md` / `README.md`).
+1. Copies clean runtime files, Layer 2 `archive/` skeleton, and OKF v0.3 triad +
+   `build-harness` skills (excluding `.git/`, `.env`, `setup-desk/`,
+   `.claude/skills/`, `scripts/provision_desk.py`, and template `AGENTS.md` /
+   `README.md`).
 2. Appends `.claude/skills` and `.claude/skills/` to `<slug>-desk/.gitignore`
    while keeping `.claude/settings.json` tracked.
 3. Stamps personalized `AGENTS.md` and `README.md` from `setup-desk/seeds/`
    and asserts 0 remaining `<PLACEHOLDER>` tokens.
 4. Writes `CLAUDE.md` (`@AGENTS.md\\n`) for cross-OS Git HEAD resilience and
-   seeds `kb/` in strict `OKF v0.1` format (`0 error(s), 0 warning(s)`).
+   seeds `kb/` in strict `OKF v0.3` format (`0 error(s), 0 warning(s)`).
 5. Initializes a fresh Git repo on `main` (auto-configuring local `user.name` /
    `user.email` ONLY if unset globally/locally), creates the initial commit,
    runs `scripts/sync_desk.py --init --link-strategy <strategy>`, and verifies
-   both `validate_okf.py kb` and `scripts/check_desk.py`.
+   both `validate.py kb --strict` and `scripts/check_desk.py`.
 6. Prints a clear Korean Session Switch Handoff Box.
 """
 
@@ -32,6 +33,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -61,6 +63,8 @@ COPY_FILE_ALLOWLIST = (
     "playground/.gitkeep",
     "imports/.gitkeep",
     "exports/.gitkeep",
+    "archive/runs/.gitkeep",
+    "archive/logs/.gitkeep",
     "kb/index.md",
     "kb/decisions/index.md",
     "kb/references/index.md",
@@ -73,8 +77,10 @@ COPY_FILE_ALLOWLIST = (
 )
 
 COPY_DIR_ALLOWLIST = (
-    ".agents/skills/explore-okf-knowledge",
-    ".agents/skills/manage-okf-knowledge",
+    ".agents/skills/okf-consume",
+    ".agents/skills/okf-generate",
+    ".agents/skills/okf-garden",
+    ".agents/skills/build-harness",
 )
 
 EXECUTABLE_REL_PATHS = {
@@ -84,8 +90,11 @@ EXECUTABLE_REL_PATHS = {
     "scripts/hooks/pre-push",
     "scripts/hooks/post-checkout",
     "scripts/hooks/post-merge",
-    ".agents/skills/explore-okf-knowledge/scripts/search_okf.py",
-    ".agents/skills/manage-okf-knowledge/scripts/validate_okf.py",
+    ".agents/skills/okf-consume/scripts/scan.py",
+    ".agents/skills/okf-generate/scripts/validate.py",
+    ".agents/skills/okf-garden/scripts/audit_okf.py",
+    ".agents/skills/okf-garden/scripts/move_okf.py",
+    ".agents/skills/build-harness/scripts/verify_harness.py",
 }
 
 
@@ -142,10 +151,45 @@ def normalize_iso_date(raw_date: str | None) -> str:
     return parsed.isoformat()
 
 
-def run_cmd(cmd: list[str], cwd: Path) -> tuple[int, str, str]:
+def resolve_uv_binary() -> str:
+    found = shutil.which("uv")
+    if found:
+        return found
+    candidates: list[Path] = []
+    if os.name == "nt":
+        user_profile = os.environ.get("USERPROFILE", "")
+        for base in (
+            Path(user_profile) / ".local" / "bin",
+            Path(user_profile) / ".cargo" / "bin",
+        ):
+            for ext in (".exe", ".cmd", ""):
+                candidates.append(base / f"uv{ext}")
+    else:
+        for base in (
+            Path("/opt/homebrew/bin"),
+            Path("/usr/local/bin"),
+            Path.home() / ".local" / "bin",
+            Path.home() / ".cargo" / "bin",
+        ):
+            candidates.append(base / "uv")
+
+    for cand in candidates:
+        if cand.is_file() and (os.name == "nt" or os.access(cand, os.X_OK)):
+            return str(cand)
+    return "uv"
+
+
+def run_cmd(
+    cmd: list[str],
+    cwd: Path,
+    env: dict[str, str] | None = None,
+) -> tuple[int, str, str]:
+    effective_env = dict(os.environ if env is None else env)
+    effective_env["PYTHONDONTWRITEBYTECODE"] = "1"
     proc = subprocess.run(
         cmd,
         cwd=str(cwd),
+        env=effective_env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -259,8 +303,33 @@ def seed_okf_kb(
         clean_summary_sentence = clean_summary
 
     tracking_filename = f"{iso_date}-work-tracking.md"
-    tracking_title = f"{iso_date} Work Tracking — {desk_slug} 초기 셋업"
+    tracking_title = f"{iso_date} Work Tracking - {desk_slug} 초기 셋업"
     tracking_desc = f"{clean_owner}의 {desk_slug} 개인 Agentic Workspace 초기 셋업 및 첫 주력 트랙 착수 스냅샷."
+    generated_at = f"{iso_date}T00:00:00Z"
+
+    # 0. kb/index.md (Root index with OKF v0.3 SPEC §8.1 frontmatter)
+    root_index_doc = "\n".join(
+        [
+            "---",
+            'okf_version: "0.3"',
+            f"title: {yaml_quote(f'{desk_slug} Knowledge Base')}",
+            f"description: {yaml_quote(f'OKF v0.3 personal knowledge bundle for {clean_owner} ({desk_slug}).')}",
+            "---",
+            "",
+            f"# {desk_slug} Knowledge Base Index",
+            "",
+            f"{clean_owner}의 `{desk_slug}` 개인 Agentic Workspace `OKF v0.3` 업무 지식함 루트 목차입니다.",
+            "",
+            "## Knowledge Directories",
+            "",
+            "- [Work Tracking Index](./tracking/index.md) - 일자별 업무 현황 · 일정 · 후속 조치 스냅샷 색인 (`type: Tracking`).",
+            "- [Tracks Index](./tracks/index.md) - 담당 핵심 프로젝트 · 캠페인 · 고객 · 정기 업무 트랙 정본 색인 (`type: Track`).",
+            "- [Decisions Index](./decisions/index.md) - 업무 기준 · 전략 · 운영 의사결정 기록 색인 (`type: Decision`).",
+            "- [References Index](./references/index.md) - 출처 원문이 검증된 리서치 · 규정 · 재사용 참고 자료 색인 (`type: Reference`).",
+            "",
+        ]
+    )
+    (kb_root / "index.md").write_text(root_index_doc, encoding="utf-8", newline="\n")
 
     # 1. kb/tracking/<date>-work-tracking.md (Concept: type Tracking)
     tracking_doc = "\n".join(
@@ -270,7 +339,9 @@ def seed_okf_kb(
             f"title: {yaml_quote(tracking_title)}",
             f"description: {yaml_quote(tracking_desc)}",
             f"tags: [{yaml_quote('tracking')}, {yaml_quote('onboarding')}, {yaml_quote(track_slug)}]",
-            f"timestamp: {yaml_quote(f'{iso_date}T00:00:00Z')}",
+            "generated:",
+            f"  by: {yaml_quote('process:provision-desk')}",
+            f"  at: {yaml_quote(generated_at)}",
             "---",
             "",
             f"# {iso_date} Work Tracking",
@@ -299,7 +370,7 @@ def seed_okf_kb(
     )
     (tracking_dir / tracking_filename).write_text(tracking_doc, encoding="utf-8", newline="\n")
 
-    # 2. kb/tracks/<track-slug>/overview.md (Concept: type Track)
+    # 2. kb/tracks/<track-slug>/overview.md (Concept: type Track, 5-Section Current-Truth Rewrite)
     overview_doc = "\n".join(
         [
             "---",
@@ -307,12 +378,14 @@ def seed_okf_kb(
             f"title: {yaml_quote(clean_title)}",
             f"description: {yaml_quote(clean_summary_sentence)}",
             f"tags: [{yaml_quote('track')}, {yaml_quote(track_slug)}]",
-            f"timestamp: {yaml_quote(f'{iso_date}T00:00:00Z')}",
+            "generated:",
+            f"  by: {yaml_quote('process:provision-desk')}",
+            f"  at: {yaml_quote(generated_at)}",
             "---",
             "",
             f"# {clean_title}",
             "",
-            "## Overview",
+            "## Current Status",
             "",
             clean_summary_sentence,
             "",
@@ -320,16 +393,24 @@ def seed_okf_kb(
             f"- **핵심 반복 업무**: {clean_workflows}",
             f"- **초기 스냅샷**: [{iso_date} Work Tracking](../../tracking/{tracking_filename})",
             "",
-            "## Inputs & Target Outputs",
+            "## Canonical Links & Metrics",
             "",
             f"- **주력 입력 자료 및 선호 산출물**: {clean_outputs}",
             "- **원본 보관 원칙**: 모든 외부 원본은 `imports/` 폴더에 읽기 전용(Read-Only)으로 보관하고, 정제 · 요약 산출물은 `exports/` 및 `kb/`에 기록합니다.",
-            "",
-            "## Verification Criteria",
-            "",
             "- **수치 · 정산 검산**: `[원본 유효 행 수 == 결과 행 수]` 및 `[원본 합계 금액 == 결과 합계 금액 (차액 0원)]` 자동 검증 통과.",
-            "- **출처 대조**: 핵심 수치 · 규정 · 사실은 원문(`문서명 · 쪽수 · 조항 · URL`)을 대조해 표기하고 미확인 추정은 기록하지 않습니다.",
-            "- **지식함 정합성**: 문서 갱신 후 `validate_okf.py kb` (`0 error(s), 0 warning(s)`) 검증 통과 후 로컬 Git 커밋.",
+            "- **지식함 정합성**: 문서 갱신 후 `uv run --script .agents/skills/okf-generate/scripts/validate.py kb --strict` (`0 errors, 0 warnings`) 통과 후 로컬 Git 커밋.",
+            "",
+            "## Active Workstreams",
+            "",
+            f"- `{track_slug}` 초기 기준선 수립 및 첫 실무 입력 자료(`imports/`) 확보.",
+            "",
+            "## Key Decisions",
+            "",
+            "- 핵심 수치 · 규정 · 사실은 원문(`문서명 · 쪽수 · 조항 · URL`)을 대조해 표기하고 미확인 추정은 기록하지 않습니다.",
+            "",
+            "## Next Actions",
+            "",
+            "- 첫 반복 산출물 초안을 `exports/` 또는 `playground/`에 생성하고 검산 기준을 확정합니다.",
             "",
         ]
     )
@@ -387,9 +468,9 @@ def seed_okf_kb(
             "",
             f"## {iso_date}",
             "",
-            f"- **Creation**: Created [{clean_title}](tracks/{track_slug}/overview.md) and [{clean_title} Index](tracks/{track_slug}/index.md) for the initial workflow track.",
-            f"- **Creation**: Created [{iso_date} Work Tracking](tracking/{tracking_filename}) capturing the initial `{desk_slug}` workspace setup.",
-            "- **Creation**: Initialized `OKF v0.1` personal knowledge bundle ([Work Tracking Index](tracking/index.md), [Tracks Index](tracks/index.md), [Decisions Index](decisions/index.md), [References Index](references/index.md)).",
+            f"- **Creation**: Created [{clean_title}](tracks/{track_slug}/overview.md) and index for the initial track.",
+            f"- **Creation**: Created [{iso_date} Work Tracking](tracking/{tracking_filename}) for `{desk_slug}` setup.",
+            "- **Creation**: Initialized `OKF v0.3` bundle ([Tracking](tracking/index.md), [Tracks](tracks/index.md), [Decisions](decisions/index.md), [References](references/index.md)).",
             "",
         ]
     )
@@ -572,7 +653,7 @@ def main() -> int:
         # Step 7: Write CLAUDE.md ("@AGENTS.md\n") for initial Git commit
         (target / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8", newline="\n")
 
-        # Step 8: Seed strict OKF v0.1 kb/
+        # Step 8: Seed strict OKF v0.3 kb/
         seed_okf_kb(
             target=target,
             desk_slug=desk_slug,
@@ -605,20 +686,37 @@ def main() -> int:
         if sync_rc != 0:
             raise RuntimeError(f"sync_desk.py --init 실패 (exit {sync_rc}): {sync_err.strip()}")
 
-        # Step 11: Validate OKF kb/ (0 error(s), 0 warning(s)) and check_desk.py
+        # Step 11: Validate OKF v0.3 kb/ (0 errors, 0 warnings) and check_desk.py
+        uv_bin = resolve_uv_binary()
         okf_rc, okf_out, okf_err = run_cmd(
             [
-                sys.executable,
-                str(target / ".agents" / "skills" / "manage-okf-knowledge" / "scripts" / "validate_okf.py"),
+                uv_bin,
+                "run",
+                "--script",
+                str(target / ".agents" / "skills" / "okf-generate" / "scripts" / "validate.py"),
                 "kb",
+                "--strict",
+                "--json",
             ],
             target,
         )
-        if okf_out.strip():
-            print(okf_out.strip())
-        if okf_rc != 0 or "0 error(s), 0 warning(s)" not in okf_out:
+        try:
+            okf_parsed = json.loads(okf_out)
+        except json.JSONDecodeError as exc:
             raise RuntimeError(
-                f"validate_okf.py kb 검증 실패 (exit {okf_rc}): {(okf_err or okf_out).strip()}"
+                f"validate.py kb --strict --json 출력 파싱 실패 (exit {okf_rc}): {(okf_err or okf_out).strip()}"
+            ) from exc
+        okf_errors = int(okf_parsed.get("errors", 0))
+        okf_warnings = int(okf_parsed.get("warnings", 0))
+        okf_info = int(okf_parsed.get("info", 0))
+        print(
+            f"[OKF v0.3] validate.py kb --strict: {okf_errors} error(s), "
+            f"{okf_warnings} warning(s), {okf_info} info"
+        )
+        if okf_rc != 0 or okf_errors != 0 or okf_warnings != 0:
+            raise RuntimeError(
+                f"validate.py kb --strict 검증 실패 (exit {okf_rc}, errors={okf_errors}, warnings={okf_warnings}): "
+                f"{(okf_err or okf_out).strip()}"
             )
 
         chk_rc, chk_out, chk_err = run_cmd(

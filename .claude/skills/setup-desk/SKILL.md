@@ -1,9 +1,9 @@
 ---
 name: setup-desk
-description: "1-Time 3-Act Interactive Orientation for Personal Agentic Workspace (workshop-desk-template v1.0.0 Immutable Factory). Activate on the user's first greeting or setup request to run read-only preflight checks (Act 1), interview the user's desk slug, role, and primary workflows (Act 2), and spawn a brand-new sibling workspace ../<slug>-desk via scripts/provision_desk.py with OS-native links while leaving workshop-desk-template 100% untouched (Act 3)."
+description: "1-Time 3-Act Interactive Orientation for Personal Agentic Workspace (workshop-desk-template v1.1.0 Immutable Factory). Activate on the user's first greeting or setup request to run read-only preflight checks (Act 1), interview the user's desk slug, role, and primary workflows (Act 2), and spawn a brand-new sibling workspace ../<slug>-desk via scripts/provision_desk.py with OS-native links while leaving workshop-desk-template 100% untouched (Act 3)."
 ---
 
-# Setup Desk (`v1.0.0`) — 불변 템플릿 팩토리 3막(3-Act) 개인 작업장 생성 오리엔테이션
+# Setup Desk (`v1.1.0`) — 불변 템플릿 팩토리 3막(3-Act) 개인 작업장 생성 오리엔테이션
 
 이 스킬은 불변 템플릿 팩토리(`workshop-desk-template`)에서 **읽기 전용 환경 사전 진단(Act 1) → 5문항 직무 · 업무 인터뷰(Act 2) → 형제 폴더 `../<slug>-desk` 독립 작업장 자동 생성 및 세션 전환 안내(Act 3)**를 한 번에 진행하는 오리엔테이션 런북입니다.
 
@@ -22,7 +22,7 @@ description: "1-Time 3-Act Interactive Orientation for Personal Agentic Workspac
 사용자가 첫 인사를 건네거나 셋업을 요청하면 **먼저 아래 읽기 전용 명령 1개만 실행**합니다 (`workshop-desk-template` 파일을 수정하지 않음):
 
 ```bash
-uv run --no-cache --script scripts/check_desk.py --preflight
+uv run --script scripts/check_desk.py --preflight
 ```
 
 ### 사전 진단 결과별 안내
@@ -72,7 +72,7 @@ uv run --no-cache --script scripts/check_desk.py --preflight
    - **샌드박스 외부 경로 승인 안내 (`../<slug>-desk`)**: 생성 경로 `../<slug>-desk`는 현재 `workshop-desk-template` 폴더 바깥(상위 형제 경로)에 위치합니다. 샌드박스가 적용된 에이전트(`Codex CLI` `workspace-write` / `Claude Code` / `Antigravity`)에서는 `scripts/provision_desk.py` 실행 시 **워크스페이스 외부 쓰기 / 권한 승격 승인(`escalated permissions` / 승인 요청)**을 요청해 실행하십시오. 만약 엄격한 샌드박스 정책으로 `../` 쓰기가 끝내 차단된다면, 임의로 현재 템플릿 폴더 내부에 생성하지 말고 사용자에게 터미널에서 직접 실행할 아래 **1줄 명령어**를 그대로 출력해 안내하거나 Codex를 `codex --add-dir ..`로 다시 실행하도록 안내합니다.
    - 아래 명령을 실행해 형제 폴더 `../<slug>-desk`를 생성 · 초기화 · OKF 검증 · 전체 건강 진단까지 한 번에 완료합니다 (상위 경로가 클라우드 폴더여서 사용자가 별도 로컬 경로를 지정한 경우 `--parent-dir "<로컬-상위-경로>"` 추가):
      ```bash
-     uv run --no-cache --script scripts/provision_desk.py \
+     uv run --script scripts/provision_desk.py \
        --slug "<slug>-desk" \
        --owner "<호칭/이름>" \
        --role "<직무 영역>" \
@@ -88,7 +88,7 @@ uv run --no-cache --script scripts/check_desk.py --preflight
      uv run python -c "import pathlib, subprocess; print(subprocess.check_output(['git', 'status', '--short'], text=True).strip() or 'CLEAN (git)' if pathlib.Path('.git').exists() else 'CLEAN (zip-extract, no .git)')"
      ```
 3. **세션 전환 가이드 (Session Switch Handoff Guide) 제시**:
-   - 생성 완료된 새 작업장 경로(`../<slug>-desk`)와 내부에 자동 구성된 핵심 자산(`AGENTS.md`, `README.md`, OS 네이티브 링크 `CLAUDE.md` & `.claude/skills`, 로컬 `.env`, `kb/tracking/YYYY-MM-DD-work-tracking.md`, `kb/tracks/<track-slug>/overview.md`, 독립 Git `main` 커밋)을 안내합니다.
+   - 생성 완료된 새 작업장 경로(`../<slug>-desk`)와 내부에 자동 구성된 핵심 자산(`AGENTS.md`, `README.md`, OS 네이티브 링크 `CLAUDE.md` & `.claude/skills`, 로컬 `.env`, `OKF v0.3` 3종 코어 스킬 `okf-consume`/`okf-generate`/`okf-garden` + 선택형 `build-harness`, `kb/tracking/YYYY-MM-DD-work-tracking.md`, `kb/tracks/<track-slug>/overview.md`, `archive/{runs,logs}/`, 독립 Git `main` 커밋)을 안내합니다. (참고: `build-harness`는 추후 `playground/` 단일 파일 실험을 넘어 전용 형제 프로젝트 `../<slug>`로 졸업할 때 선택적으로 쓰는 스킬입니다.)
    - **현재 `workshop-desk-template` 세션을 닫고, 새 작업장 `../<slug>-desk`에서 새 에이전트 세션을 열어 시작**하도록 CLI 명령과 GUI 전환 안내를 함께 명확히 제시합니다:
      - **Claude Code**: `cd ../<slug>-desk && claude` *(Windows PowerShell: `cd ..\<slug>-desk; claude`)*
      - **Antigravity**: `agy ../<slug>-desk`

@@ -64,8 +64,10 @@ EOF
   exit 1
 fi
 
+export PYTHONDONTWRITEBYTECODE=1
+
 if [ ! -f scripts/provision_desk.py ]; then
-  "$UV_BIN" run --no-cache --script scripts/sync_desk.py --heal-links
+  "$UV_BIN" run --script scripts/sync_desk.py --heal-links
 fi
 
-exec "$UV_BIN" run --no-cache --script scripts/check_desk.py --pre-commit
+exec "$UV_BIN" run --script scripts/check_desk.py --pre-commit

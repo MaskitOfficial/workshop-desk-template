@@ -1,8 +1,8 @@
-# `workshop-desk-template` v1.0.0
+# `workshop-desk-template` v1.1.0
 
 **특정 AI 도구나 모델이 바뀌어도 내 PC 폴더에 자산이 남는 개인 Agentic Workspace 불변 팩토리 스타터 템플릿**
 
-`workshop-desk-template` v1.0.0은 Windows 10/11과 macOS에서 동일하게 작동하며 **`Claude Code` · `Antigravity` · `Codex`** 3대 에이전트를 지원하는 **`STAGE 01` 불변 템플릿 팩토리(Immutable Factory Spawner)**입니다. 템플릿 원본은 한 줄도 건드리지 않은 채 상위 폴더에 나만의 독립 작업장(`../<name>-desk`)을 자동 생성합니다.
+`workshop-desk-template` v1.1.0은 Windows 10/11과 macOS에서 동일하게 작동하며 **`Claude Code` · `Antigravity` · `Codex`** 3대 에이전트를 지원하는 **`STAGE 01` 불변 템플릿 팩토리(Immutable Factory Spawner)**입니다. 템플릿 원본은 한 줄도 건드리지 않은 채 상위 폴더에 나만의 독립 작업장(`../<name>-desk`)을 자동 생성합니다.
 
 > 공개 실무 교본 『AI에게 일 맡기는 법』 (5부 16챕터 오픈 실무 웹 핸드북): **https://ax.maskit.co.kr/handbook/**
 
@@ -34,7 +34,7 @@ workspace/
 | :-: | :--- | :--- | :--- |
 | **01** | **작업장 규칙서 (Instructions)** | `AGENTS.md` ↔ `CLAUDE.md` | 내 업무 기준, 검증 규칙, 금지선, 역질문 원칙을 고정 (`<name>-desk`에서는 OS 네이티브 링크 + Git 훅 자동 복구) |
 | **02** | **재사용 업무 매뉴얼 (Skills)** | `.agents/skills/` ↔ `.claude/skills` | 검증된 반복 절차를 모듈화한 표준 스킬 (`<name>-desk`에서는 OS 네이티브 링크로 수동 미러링 없이 즉시 공유) |
-| **03** | **구조화된 내 업무 지식함 (Knowledge)** | `kb/` (`OKF v0.1`) | 출처 · 색인(`index.md`) · 변경 이력(`log.md`)이 정합성 검증(`validate_okf.py`)과 함께 누적되는 장기 기억 |
+| **03** | **구조화된 내 업무 지식함 (Knowledge)** | `kb/` (`OKF v0.3`) & `archive/` | 출처 · 신뢰도 · 색인(`index.md`) · 변경 이력(`log.md`)이 `validate.py kb --strict` 검증과 함께 누적되는 장기 기억 및 Layer 2 외부 아카이브(`archive/{runs,logs}/`) |
 | **04** | **도구 연결과 세이브포인트 (Tools & Safety)** | `playground/`, `imports/`, `exports/`, `scripts/`, `.claude/settings.json` | 단일 웹 도구 실험, Read-Only 원본 보관, 리포트 출고, `MaskitSec` 보안 이중 잠금 및 Git 1초 복구 안전망 |
 
 ---
@@ -43,9 +43,9 @@ workspace/
 
 | 단계 | 실무 영역 | 작업 방식 및 검증 · 안전 기준 | 주요 폴더 |
 | :-: | :--- | :--- | :--- |
-| **01** | **만들기 (Build)** | 서버 설치 없이 브라우저 더블클릭으로 열리는 단일 파일(`HTML/CSS/JS`) 미니 웹 도구를 우선 제작하고, Git 세이브포인트 1초 복구 및 화면 캡처로 오류 수정 (저장 · 다중 화면이 꼭 필요할 때만 `pnpm` 확장) | `playground/` |
+| **01** | **만들기 (Build)** | 서버 설치 없이 브라우저 더블클릭으로 열리는 단일 파일(`HTML/CSS/JS`) 미니 웹 도구를 우선 제작하고, Git 세이브포인트 1초 복구 및 화면 캡처로 오류 수정 (저장 · 다중 화면이 필요한 전용 프로젝트로 확장할 때만 선택형 `build-harness` 스킬로 형제 폴더 `../<slug>` 생성) | `playground/` |
 | **02** | **분석하기 (Analyze)** | `imports/` 원본은 읽기 전용(Read-Only)으로 보존하고 `uv` 스크립트(`UTF-8` + `CP949` 폴백)로 정제 · 병합 후 **`[원본 유효 행 수 == 결과 행 수]`** 및 **`[원본 합계 금액 == 결과 합계 금액 (차액 0원)]`** 100% 대조 검산 | `imports/` → `exports/` |
-| **03** | **조사 · 지식화 (Research & Knowledge)** | 핵심 수치와 사실의 출처 원문(`문서명 · 쪽수 · 조항 · URL`)을 대조해 `kb/` (`tracking/`, `tracks/`, `decisions/`, `references/`)에 축적하고 `validate_okf.py kb` (`0 errors`) 검증 후 로컬 Git 커밋 | `kb/` |
+| **03** | **조사 · 지식화 (Research & Knowledge)** | 핵심 수치와 사실의 출처 원문(`문서명 · 쪽수 · 조항 · URL`)을 대조해 `kb/` (`OKF v0.3`, 5-섹션 `overview.md` Current-Truth Rewrite)에 축적하고, `okf-consume` · `okf-generate` · `okf-garden`과 `validate.py kb --strict` (`0 errors, 0 warnings`) 검증 후 로컬 Git 커밋 (실행 명세 · 로테이션 로그는 `archive/{runs,logs}/` 분리 보관) | `kb/`, `archive/` |
 | **04** | **반복 줄이기 (Automate)** | 검증된 반복 절차를 `.agents/skills/<name>/SKILL.md`로 묶어 재사용(OS 라이브 링크로 즉시 공유); **자율 위임 경계** (`읽기 · 조회 · 초안 = 자율` / `원본 수정 · 외부 발송 · 실DB · 결제 = 사람 최종 승인`) 준수 | `.agents/skills/` |
 | **05** | **분업 지휘하기 (Orchestrate)** | 모호한 요청은 **역질문(`Ask-Before-Assuming`, 최대 3문항)**으로 기준을 먼저 잠그고, `1장 기획서`와 합격 기준표(체크리스트)를 바탕으로 조사 · 작성 · 검수 역할을 분리 실행 | `kb/`, `exports/` |
 
@@ -124,12 +124,12 @@ cd workshop-desk-template
 에이전트는 [`.agents/skills/setup-desk/SKILL.md`](.agents/skills/setup-desk/SKILL.md)에 따라 다음 3막을 수행합니다:
 1. **Act 1**: 읽기 전용 `scripts/check_desk.py --preflight`로 4대 런타임과 상위 폴더 경로 점검 (템플릿 원본 변경 없음)
 2. **Act 2**: 5문항 인터뷰 (`<name>-desk` 슬러그, 호칭, 직무 영역, 핵심 반복 업무/첫 트랙, 입력·산출물)
-3. **Act 3**: `scripts/provision_desk.py`로 형제 폴더 `../<name>-desk` 생성 · OS 네이티브 링크 장착 · `OKF v0.1` 검증 · 초기 Git 커밋 완료
+3. **Act 3**: `scripts/provision_desk.py`로 형제 폴더 `../<name>-desk` 생성 · OS 네이티브 링크 장착 · `OKF v0.3` 검증 · 초기 Git 커밋 완료
 
 *(터미널에서 직접 생성할 경우)*:
 ```bash
-uv run --no-cache --script scripts/check_desk.py --preflight
-uv run --no-cache --script scripts/provision_desk.py \
+uv run --script scripts/check_desk.py --preflight
+uv run --script scripts/provision_desk.py \
   --slug minsu-desk \
   --owner "김민수" \
   --role "재무 · 인사 · 경영지원" \
@@ -169,8 +169,8 @@ git push -u origin main
 # 2번째 PC (로컬 전용 경로에 복제 후 1회 초기화)
 git clone https://github.com/<내-계정>/<name>-desk.git
 cd <name>-desk
-uv run --no-cache --script scripts/sync_desk.py --init
-uv run --no-cache --script scripts/check_desk.py
+uv run --script scripts/sync_desk.py --init
+uv run --script scripts/check_desk.py
 ```
 
 - `HEAD`의 `CLAUDE.md`는 `@AGENTS.md`(`100644`)로 유지되므로 2번째 PC에 복제한 직후 `sync_desk.py --init`을 실행하기 전에도 Claude Code가 즉시 작동하며, `AGENTS.md`의 새 PC 자가 복구 규칙에 따라 에이전트가 OS 링크와 4개 Git 훅을 자동 장착합니다.
@@ -192,6 +192,7 @@ uv run --no-cache --script scripts/check_desk.py
 
 ### `STAGE 03 · Multi-Workspace 지휘` (`P.12`)
 - 모든 업무를 폴더 하나에 섞지 않고, **개인 본부 워크스페이스(`HQ: What & Why` — 통합 맥락 · 지식함 · 목표 명세)**에서 **전문 실행 워크스페이스(`Target Workspaces: How` — 제품/웹, 문서/교본, 데이터/운영별 고유 규칙과 로컬 검증 게이트)**를 분리 · 연결해 지휘합니다.
+- 단일 파일 `playground/` 실험을 넘어 독립 형제 프로젝트(`../<slug>`)로 졸업하거나 기존 외부 폴더의 Tri-Agent 하네스를 정비할 때 선택형 [`build-harness`](.agents/skills/build-harness/SKILL.md) 스킬(`verify_harness.py`)을 사용합니다.
 
 ---
 
@@ -199,7 +200,7 @@ uv run --no-cache --script scripts/check_desk.py
 
 ```text
 workshop-desk-template/
-├── README.md                                 # v1.0.0 불변 팩토리 가이드 · 퀵스타트 · 3단계 확장 로드맵
+├── README.md                                 # v1.1.0 불변 팩토리 가이드 · 퀵스타트 · 3단계 확장 로드맵
 ├── LICENSE                                   # Apache License 2.0 (Copyright 2026 Maskit Inc.)
 ├── AGENTS.md                                 # 불변 팩토리 부트스트랩 규칙서
 ├── CLAUDE.md                                 # Claude Code 진입 파일 (정확히 @AGENTS.md 일반 파일)
@@ -215,8 +216,10 @@ workshop-desk-template/
 ├── .agents/
 │   ├── mcp_config.json.example               # 선택형 MCP 설정 예시 (Antigravity/Claude 공용)
 │   └── skills/                               # 재사용 업무 매뉴얼 정본 (SSoT)
-│       ├── explore-okf-knowledge/            # OKF v0.1 지식 탐색 · 검색 (search_okf.py)
-│       ├── manage-okf-knowledge/             # OKF v0.1 지식 생성 · 검증 (validate_okf.py)
+│       ├── okf-consume/                      # OKF v0.3 지식 조회 · 신뢰도/신선도 스캔 (scan.py)
+│       ├── okf-generate/                     # OKF v0.3 지식 생성 · 엄격 검증 (validate.py --strict)
+│       ├── okf-garden/                       # OKF v0.3 건강 진단 · 역링크 · 안전 이관 (audit_okf.py, move_okf.py)
+│       ├── build-harness/                    # 선택형 형제 서브 워크스페이스(../<slug>) 하네스 구축 · 검증 (verify_harness.py)
 │       └── setup-desk/                       # 3-Act 불변 팩토리 오리엔테이션 + seeds/
 │           ├── SKILL.md
 │           └── seeds/
@@ -227,11 +230,12 @@ workshop-desk-template/
 ├── playground/                               # Practice 01: 단일 파일 미니 웹 도구 실험 공간
 ├── imports/                                  # Practice 02: 외부 원본 파일 (Read-Only, Git 제외)
 ├── exports/                                  # 최종 공유용 리포트 · 산출물 출력 공간
-├── kb/                                       # Practice 03: OKF v0.1 지식함 골격
+├── archive/                                  # Layer 2 외부 아카이브 (runs/: 실행 명세, logs/: 로테이션 로그)
+├── kb/                                       # Practice 03: OKF v0.3 지식함 골격
 └── scripts/
-    ├── provision_desk.py                     # v1.0.0 형제 작업장(../<slug>-desk) 독립 생성기
+    ├── provision_desk.py                     # v1.1.0 형제 작업장(../<slug>-desk) 독립 생성기
     ├── sync_desk.py                          # 듀얼 모드 동기화기 (Factory 미러 / Active OS 링크+Auto-Heal)
-    ├── check_desk.py                         # 듀얼 모드 환경 · 링크 · 보안 · OKF 진단기 (+ --preflight)
+    ├── check_desk.py                         # 듀얼 모드 환경 · 링크 · 보안 · OKF v0.3 진단기 (+ --preflight)
     └── hooks/
         ├── pre-commit                        # POSIX sh 커밋 전 자동 링크 복구 · 보안 · OKF 훅
         ├── pre-push                          # POSIX sh 템플릿 원본 푸시 차단 (개인 Private 허용) 훅
@@ -243,17 +247,22 @@ workshop-desk-template/
 
 ```bash
 # 1. Act 1 읽기 전용 사전 진단 (템플릿 원본 수정 없음)
-uv run --no-cache --script scripts/check_desk.py --preflight
+uv run --script scripts/check_desk.py --preflight
 
 # 2. 템플릿 유지보수 시 스킬 물리 미러 동기화 및 정합성 검증
-uv run --no-cache --script scripts/sync_desk.py
-uv run --no-cache --script scripts/sync_desk.py --check-only
+uv run --script scripts/sync_desk.py
+uv run --script scripts/sync_desk.py --check-only
 
-# 3. 템플릿 전체 환경 · 무심볼릭 · 보안 · OKF 자가 진단
-uv run --no-cache --script scripts/check_desk.py
+# 3. 템플릿 전체 환경 · 무심볼릭 · 보안 · OKF v0.3 자가 진단
+uv run --script scripts/check_desk.py
 
-# 4. 지식함(kb/) OKF v0.1 정합성 단독 검증
-uv run --no-cache --script .agents/skills/manage-okf-knowledge/scripts/validate_okf.py kb
+# 4. 지식함(kb/) OKF v0.3 엄격 검증 · 스캔 · 건강 감사
+uv run --script .agents/skills/okf-generate/scripts/validate.py kb --strict
+uv run --script .agents/skills/okf-consume/scripts/scan.py kb
+uv run --script .agents/skills/okf-garden/scripts/audit_okf.py kb --strict
+
+# 5. 워크스페이스 하네스 읽기 전용 진단
+uv run --script .agents/skills/build-harness/scripts/verify_harness.py --diagnose .
 ```
 
 ---

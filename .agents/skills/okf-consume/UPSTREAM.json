@@ -1,0 +1,60 @@
+{
+  "repository": "https://github.com/open-knowledge-format/open-knowledge-format",
+  "commit": "dfef2d1572aba0f9a1b7d305f6cf02836b62cce1",
+  "license": "Apache-2.0",
+  "skill": "okf-consume",
+  "vendored_at": "2026-12-22",
+  "files": {
+    "LICENSE.md": {
+      "upstream_path": "LICENSE.md",
+      "upstream_sha256": "8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac",
+      "vendored_sha256": "8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac",
+      "modified": false
+    },
+    "SKILL.md": {
+      "upstream_path": "skills/okf-consume/SKILL.md",
+      "upstream_sha256": "52c247fb545ce0a5441afd6cd45d72410c7a71a0bd12372c9d2c2c23351eba7e",
+      "vendored_sha256": "c648a9239af1f5ef9006ad8d634b6d648bc6993bad7a5518bf4d2ad4195d41e8",
+      "modified": true
+    },
+    "references/trust.md": {
+      "upstream_path": "skills/okf-consume/references/trust.md",
+      "upstream_sha256": "a98fdcd29f6255c497fa17f353e743fda8baea08b7b4a6538da27b32c815c12f",
+      "vendored_sha256": "a98fdcd29f6255c497fa17f353e743fda8baea08b7b4a6538da27b32c815c12f",
+      "modified": false
+    },
+    "scripts/scan.py": {
+      "upstream_path": "skills/okf-consume/scripts/scan.py",
+      "upstream_sha256": "18b3d9914faa0248ad6d3dff255cd9c27959c819228ed099b5ffb41be7057e6d",
+      "vendored_sha256": "aa2f868751e7dfeeac95f9edcacfecdfe78a1bed749008abc49d6e9fdf977a50",
+      "modified": true
+    }
+  },
+  "patches": [
+    {
+      "id": "P0-pep723",
+      "file": "scripts/scan.py",
+      "summary": "Insert 4-line PEP 723 metadata block (# requires-python = '>=3.11', # dependencies = ['pyyaml==6.0.5']) after shebang with 0 logic lines changed; locked via uv lock --script (scripts/scan.py.lock)."
+    },
+    {
+      "id": "P1-uv-fail-closed",
+      "file": "SKILL.md",
+      "summary": "Use uv run --script with lockfile-pinned pyyaml==6.0.5 (Fail-Closed) and document corporate TLS proxy (UV_NATIVE_TLS=1/SSL_CERT_FILE)."
+    },
+    {
+      "id": "P2-hub-early-stop",
+      "file": "SKILL.md",
+      "summary": "Add Hub/Summary-First Early Stop for status/summary queries when index.md locates an active, non-stale top-level summary concept."
+    },
+    {
+      "id": "P3-profile-scoped-ux",
+      "file": "SKILL.md",
+      "summary": "Preserve exact OKF v0.3 trust/status terms for technical and audit contexts while allowing plain-language translation in routine non-audit responses under non-technical host workspace profiles."
+    },
+    {
+      "id": "P4-history-and-backlinks",
+      "file": "SKILL.md",
+      "summary": "Document bundle-boundary-safe git log / git show history lookup on bundle paths (forbidding external path or rotated-log traversal outside the bundle root per SPEC §6 & §11.2, with .desk/backups/ fallback only in Gitless workspaces) and delegate inbound --links-to queries to okf-garden/scripts/audit_okf.py."
+    }
+  ]
+}

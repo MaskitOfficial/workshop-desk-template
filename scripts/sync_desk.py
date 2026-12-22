@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Synchronize Personal Agentic Workspace (workshop-desk-template v1.0.0).
+"""Synchronize Personal Agentic Workspace (workshop-desk-template v1.1.0).
 
 Dual-mode, cross-platform (Windows 10/11 + macOS + Linux), stdlib-only synchronizer:
 
@@ -620,7 +620,7 @@ def sync_active_claude_md(desk_root: Path, strategy: str) -> tuple[bool, str]:
             conflict_msg = (
                 "[CONFLICT] AGENTS.md와 CLAUDE.md가 서로 다르게 수정되어 자동 병합을 중단했습니다.\n"
                 "           두 파일의 변경 사항을 AGENTS.md 하나로 합친 뒤 CLAUDE.md를 삭제하고\n"
-                "           `uv run --no-cache --script scripts/sync_desk.py`를 실행하세요."
+                "           `uv run --script scripts/sync_desk.py`를 실행하세요."
             )
 
             if claude_text.strip() in {"", "@AGENTS.md"} or claude_text == agents_text:
@@ -937,7 +937,7 @@ def run_factory_mode(desk_root: Path, args: argparse.Namespace) -> int:
             "[INFO] 현재 폴더는 workshop-desk-template(불변 템플릿 팩토리)입니다.\n"
             "       원본 템플릿을 보호하기 위해 .env 생성과 origin 해제를 건너뜁니다.\n"
             "       개인 작업장을 생성하려면 에이전트에서 setup-desk 오리엔테이션을 시작하거나\n"
-            "       `uv run --no-cache --script scripts/provision_desk.py`를 실행하세요."
+            "       `uv run --script scripts/provision_desk.py`를 실행하세요."
         )
 
     claude_ok, claude_msg = verify_claude_md_factory(desk_root)

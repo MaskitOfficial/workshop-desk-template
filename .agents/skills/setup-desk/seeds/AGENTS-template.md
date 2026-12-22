@@ -2,7 +2,7 @@
 
 이 워크스페이스는 **<OWNER_NAME>**의 개인 Agentic Workspace(`<DESK_SLUG>`)입니다. 특정 실행 엔진(`Claude Code` · `Antigravity` · `Codex`)이나 모델이 바뀌어도 내 폴더에 남는 규칙서 · 재사용 업무 매뉴얼 · 업무 지식함 · 검증 안전망을 중심으로 일합니다.
 
-> **새 PC 복제 또는 폴더 이동 시 자동 복구**: 다른 PC에 `git clone` 직후이거나 작업장 폴더 위치를 옮겨 `.claude/skills` 폴더가 열리지 않거나 `.git/hooks/pre-commit`이 없다면 첫 응답 전에 `uv run --no-cache --script scripts/sync_desk.py --init`을 1회 실행해 OS 네이티브 링크와 보안 훅을 장착합니다.
+> **새 PC 복제 또는 폴더 이동 시 자동 복구**: 다른 PC에 `git clone` 직후이거나 작업장 폴더 위치를 옮겨 `.claude/skills` 폴더가 열리지 않거나 `.git/hooks/pre-commit`이 없다면 첫 응답 전에 `uv run --script scripts/sync_desk.py --init`을 1회 실행해 OS 네이티브 링크와 보안 훅을 장착합니다.
 
 ## 1. 작업장 프로필 (Workspace Owner Profile)
 
@@ -22,7 +22,7 @@
 - 미니 웹 계산기 · 시뮬레이터 · 입력 도구 등은 별도 서버 설치 없이 브라우저 더블클릭으로 바로 열리는 **단일 파일(`HTML/CSS/JS`)** 형태로 `playground/` 폴더에 우선 제작합니다.
 - 기능을 추가하거나 화면을 고치기 전후마다 로컬 Git 커밋(세이브포인트)을 남겨, 화면이나 동작이 깨지면 1초 만에 직전 정상 시점으로 복구합니다.
 - 화면 오류는 추측으로 덮어쓰지 않고 브라우저 오류 캡처와 콘솔 로그를 대조해 원인을 수정합니다.
-- 데이터 영속 저장, 다중 화면 라우팅, 외부 패키지 번들링이 꼭 필요한 과제만 `pnpm` 기반 프로젝트로 확장합니다.
+- 데이터 영속 저장, 다중 화면 라우팅, 외부 패키지 번들링이나 독립 검증 게이트가 꼭 필요한 과제로 졸업할 때는 `<DESK_SLUG>` 안에 중첩하지 않고, 선택형 [`build-harness`](.agents/skills/build-harness/SKILL.md) 스킬(`verify_harness.py`)로 전용 형제 워크스페이스(`../<slug>`)를 개설 · 표준화합니다.
 
 ### 2.2 `02 · 분석하기 (Analyze)`
 - `imports/` 폴더의 모든 원본 파일(`CSV`, `XLSX`, `PDF`, `HWP` 등)은 **읽기 전용(Read-Only)**으로 보존하며 절대 직접 수정 · 덮어쓰기 · 삭제하지 않습니다.
@@ -34,21 +34,25 @@
 
 ### 2.3 `03 · 조사 · 지식화 (Research & Knowledge)`
 - 주요 수치 · 규정 · 계약 조건 · 시장 사실은 반드시 **출처 원문(`문서명 · 쪽수 · 조항 · URL`)**을 대조해 표기하고, 확인되지 않은 내용은 추정으로 채우지 않습니다.
-- 업무 대화가 시작되면 먼저 [`explore-okf-knowledge`](.agents/skills/explore-okf-knowledge/SKILL.md)(`search_okf.py`)로 `kb/`의 기존 맥락을 조회합니다.
-- 재사용 가치가 있는 현황 · 의사결정 · 리서치 · 트랙 문맥은 [`manage-okf-knowledge`](.agents/skills/manage-okf-knowledge/SKILL.md) 규약에 따라 `kb/` 4대 정규 폴더에 축적합니다:
+- 업무 대화가 시작되면 먼저 [`okf-consume`](.agents/skills/okf-consume/SKILL.md)(`scan.py`)로 `kb/`의 기존 맥락과 신뢰도 · 신선도를 조회합니다 (`deprecated` 기본 제외, `superseded_by` 추적, 과거 이력은 `git log` 조회).
+- 재사용 가치가 있는 현황 · 의사결정 · 리서치 · 트랙 문맥은 [`okf-generate`](.agents/skills/okf-generate/SKILL.md) 규약(`OKF v0.3`)에 따라 `kb/` 4대 정규 폴더에 축적합니다:
   - `kb/tracking/` (`type: Tracking`): 일자별 불변 업무 스냅샷 (`YYYY-MM-DD-work-tracking.md`)
   - `kb/tracks/` (`type: Track`): 핵심 업무 · 프로젝트 트랙별 폴더 (`kb/tracks/[슬러그]/index.md` + `overview.md`)
-  - `kb/decisions/` (`type: Decision`): 업무 기준 · 전략 · 운영 의사결정 기록
+  - `kb/decisions/` (`type: Decision`): 업무 기준 · 전략 · 운영 의사결정 기록 (번복 시 `status: deprecated` + `superseded_by`)
   - `kb/references/` (`type: Reference`): 출처가 검증된 리서치 · 규정 · 기준표 아카이브
-- `kb/` 문서 작성 · 수정 시 `Concept 문서` + `index.md` 체인 + `kb/log.md`를 원자적으로 동기화하고, 아래 검증에서 `0 error(s), 0 warning(s)` 통과 후 로컬 Git에 커밋합니다:
+- **Layer 2 데스크 프로파일 (`overview.md` 5-섹션 Current-Truth Rewrite & `archive/` 경계)**:
+  - `kb/tracks/[슬러그]/overview.md`는 상단에 날짜별 패치(`>`)를 적층하지 않고 고정 **5-섹션**(`Current Status` · `Canonical Links & Metrics` · `Active Workstreams` · `Key Decisions` · `Next Actions`)을 최신 사실 기준으로 덮어써 유지합니다.
+  - 일회성 실행 명세 · QA 영수증은 `archive/runs/YYYY-MM/`에 보관하고 핵심 결정 · 결과만 `kb/`에 증류하며, 커진 `kb/log.md`는 `archive/logs/log-YYYY-Q1.md` 형태로 외부 로테이션합니다.
+- 지식함 건강 감사 · 역링크 추적(`--links-to`) · 다건 이관 · 로그 로테이션은 [`okf-garden`](.agents/skills/okf-garden/SKILL.md)(`audit_okf.py`, `move_okf.py`)의 승인 게이트로 수행합니다.
+- `kb/` 문서 작성 · 수정 시 `Concept 문서` + `index.md` 체인 + `kb/log.md`를 원자적으로 동기화하고, 아래 검증에서 `0 errors, 0 warnings` 통과 후 로컬 Git에 커밋합니다:
   ```bash
-  uv run --no-cache --script .agents/skills/manage-okf-knowledge/scripts/validate_okf.py kb
+  uv run --script .agents/skills/okf-generate/scripts/validate.py kb --strict
   ```
 - `kb/` 문서 내부 링크는 항상 상대 경로(`./...`, `../...`)만 사용하며 호스트 절대 경로는 금지합니다.
 
 ### 2.4 `04 · 반복 줄이기 (Automate)`
 - 2회 이상 검증된 반복 업무 절차는 `.agents/skills/[스킬명]/SKILL.md` 재사용 업무 매뉴얼(스킬)로 모듈화합니다. `.claude/skills`가 OS 네이티브 링크(macOS 심볼릭 링크 / Windows NTFS Junction)로 `.agents/skills`와 실시간 연결되어 있으므로 스킬 추가 · 수정 시 별도 수동 미러링이 필요 없습니다.
-- `.env`의 선택형 MCP 설정을 갱신하거나 작업장 폴더 이동 후 링크 · 훅을 점검할 때만 `uv run --no-cache --script scripts/sync_desk.py`를 실행합니다.
+- `.env`의 선택형 MCP 설정을 갱신하거나 작업장 폴더 이동 후 링크 · 훅을 점검할 때만 `uv run --script scripts/sync_desk.py`를 실행합니다.
 - **자율 위임 및 승인 경계 (Autonomy Boundary)**:
   - **에이전트 자율 수행**: 읽기 · 조회 · 분류 · 요약 · 로컬 초안 작성 · 분석 스크립트 실행 · `kb/` 정리
   - **사람 최종 승인 필수**: 원본 파일 수정/삭제 · 외부 메일/메신저 발송 · 실운영 DB 변경 · 결제/과금 · 원격 저장소 `git push`
@@ -88,12 +92,12 @@
 
 ## 4. 크로스플랫폼 및 Tri-Agent 운영 불변식 (Invariants)
 
-- **Python 실행 단일화 (`uv`-Only)**: 시스템 `python` · `python3` · `pip` 직접 호출을 금지하고 반드시 `uv` (`uv run --no-cache --script ...`, `uv run python ...`, `uv run --with [패키지] python ...`)로만 실행합니다.
+- **Python 실행 단일화 (`uv`-Only)**: 시스템 `python` · `python3` · `pip` 직접 호출을 금지하고 반드시 `uv` (`uv run --script ...`, `uv run python ...`, `uv run --with [패키지] python ...`)로만 실행합니다.
 - **OS 네이티브 Tri-Agent 라이브 링크 (`Zero-Drift Live Linking`)**:
   - 지침 정본은 `AGENTS.md` 단일 파일이며, `CLAUDE.md`는 macOS 심볼릭 링크 또는 Windows NTFS 하드링크(+ Git `HEAD` `@AGENTS.md` `--skip-worktree` 및 Git 훅 자동 복구)로 실시간 결합됩니다 (`GEMINI.md` 및 `.agents/departments/` 생성 금지).
   - 스킬 정본은 `.agents/skills/`이며, `.claude/skills`는 macOS 심볼릭 링크 또는 Windows NTFS Directory Junction(`.gitignore` 제외)으로 실시간 연결되어 스킬 추가 · 수정 시 별도 수동 미러링이 필요 없습니다.
-- **새 PC 복제 또는 폴더 이동 시 자동 복구**: 다른 PC에 `git clone` 직후이거나 작업장 폴더 위치를 옮겨 `.claude/skills` 폴더가 열리지 않거나 `.git/hooks/pre-commit`이 없다면 첫 응답 전에 `uv run --no-cache --script scripts/sync_desk.py --init`을 1회 실행해 OS 네이티브 링크와 보안 훅을 장착합니다.
-- **상시 건강 진단**: 작업장 환경 · OS 링크 · 보안 · OKF 정합성 이상 여부는 언제든 아래 명령으로 점검합니다:
+- **새 PC 복제 또는 폴더 이동 시 자동 복구**: 다른 PC에 `git clone` 직후이거나 작업장 폴더 위치를 옮겨 `.claude/skills` 폴더가 열리지 않거나 `.git/hooks/pre-commit`이 없다면 첫 응답 전에 `uv run --script scripts/sync_desk.py --init`을 1회 실행해 OS 네이티브 링크와 보안 훅을 장착합니다.
+- **상시 건강 진단**: 작업장 환경 · OS 링크 · 보안 · OKF v0.3 정합성 이상 여부는 언제든 아래 명령으로 점검합니다:
   ```bash
-  uv run --no-cache --script scripts/check_desk.py
+  uv run --script scripts/check_desk.py
   ```

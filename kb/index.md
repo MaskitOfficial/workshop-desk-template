@@ -1,10 +1,12 @@
 ---
-okf_version: "0.1"
+okf_version: "0.3"
+title: "Personal Agentic Workspace Knowledge Base"
+description: "OKF v0.3 knowledge bundle for a personal agentic workspace."
 ---
 
 # Personal Agentic Workspace Knowledge Base Index
 
-개인 Agentic Workspace의 `OKF v0.1` 업무 지식함 루트 목차입니다. 첫 대화(`setup-desk` 오리엔테이션)를 통해 오늘의 업무 현황 스냅샷과 첫 주력 업무 트랙이 이곳에 기록됩니다.
+개인 Agentic Workspace의 `OKF v0.3` 업무 지식함 루트 목차입니다. 첫 대화(`setup-desk` 오리엔테이션)를 통해 오늘의 업무 현황 스냅샷과 첫 주력 업무 트랙이 이곳에 기록됩니다.
 
 ## Knowledge Directories
 

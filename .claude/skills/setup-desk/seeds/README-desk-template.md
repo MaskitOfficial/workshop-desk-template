@@ -24,16 +24,16 @@
 | :-: | :--- | :--- | :--- |
 | **01** | **작업장 규칙서 (Instructions)** | `AGENTS.md` ↔ `CLAUDE.md` | 내 업무 기준, 검증 규칙, 금지선, 역질문 원칙을 고정 (`CLAUDE.md`는 OS 네이티브 링크로 실시간 결합) |
 | **02** | **재사용 업무 매뉴얼 (Skills)** | `.agents/skills/` ↔ `.claude/skills` | 검증된 반복 절차를 모듈화한 표준 스킬 (OS 네이티브 라이브 링크로 3대 에이전트 즉시 공유) |
-| **03** | **구조화된 내 업무 지식함 (Knowledge)** | `kb/` (`OKF v0.1`) | 출처 · 색인(`index.md`) · 변경 이력(`log.md`)이 `validate_okf.py` 검증과 함께 누적되는 장기 기억 |
-| **04** | **도구 연결과 세이브포인트 (Tools & Safety)** | `playground/`, `imports/`, `exports/`, `scripts/`, `.claude/settings.json` | 단일 웹 도구 실험, Read-Only 원본 보관, 리포트 출고, `MaskitSec` 보안 이중 잠금 및 Git 1초 복구 안전망 |
+| **03** | **구조화된 내 업무 지식함 (Knowledge)** | `kb/` (`OKF v0.3`) & `archive/` | 출처 · 신뢰도 · 색인(`index.md`) · 변경 이력(`log.md`)이 `validate.py kb --strict` 검증과 함께 누적되는 장기 기억 및 Layer 2 외부 아카이브(`archive/{runs,logs}/`) |
+| **04** | **도구 연결과 세이브포인트 (Tools & Safety)** | `playground/`, `imports/`, `exports/`, `archive/`, `scripts/`, `.claude/settings.json` | 단일 웹 도구 실험, Read-Only 원본 보관, 리포트 출고, 실행 명세 아카이브, `MaskitSec` 보안 이중 잠금 및 Git 1초 복구 안전망 |
 
 ---
 
 ## 3. 5가지 핵심 실무 요약 (`P.05–P.09`)
 
-1. **`01 · 만들기 (Build)`**: `playground/`에 서버 설치 없이 브라우저로 열리는 단일 파일(`HTML/CSS/JS`) 미니 웹 도구를 우선 제작하고, Git 세이브포인트 1초 복구와 화면 캡처로 디버깅합니다 (다중 화면·영속 저장이 꼭 필요할 때만 `pnpm` 확장).
+1. **`01 · 만들기 (Build)`**: `playground/`에 서버 설치 없이 브라우저로 열리는 단일 파일(`HTML/CSS/JS`) 미니 웹 도구를 우선 제작하고, Git 세이브포인트 1초 복구와 화면 캡처로 디버깅합니다 (다중 화면 · 영속 저장이 필요한 전용 프로젝트로 확장할 때만 선택형 `build-harness` 스킬로 형제 폴더 `../<slug>` 개설).
 2. **`02 · 분석하기 (Analyze)`**: `imports/` 원본은 읽기 전용(Read-Only)으로 보존하고 `uv` 스크립트(`UTF-8` + `CP949` 폴백)로 처리한 뒤 **`[원본 유효 행 수 == 결과 행 수]`** 및 **`[원본 합계 금액 == 결과 합계 금액 (차액 0원)]`** 100% 대조 검산 후 `exports/`에 출고합니다.
-3. **`03 · 조사 · 지식화 (Research & Knowledge)`**: 핵심 수치와 사실의 출처 원문(`문서명 · 쪽수 · 조항 · URL`)을 대조해 `kb/`(`tracking/`, `tracks/`, `decisions/`, `references/`)에 축적하고 `validate_okf.py kb` (`0 errors`) 통과 후 로컬 Git에 커밋합니다.
+3. **`03 · 조사 · 지식화 (Research & Knowledge)`**: 핵심 수치와 사실의 출처 원문(`문서명 · 쪽수 · 조항 · URL`)을 대조해 `kb/`(`OKF v0.3`, 5-섹션 `overview.md` Current-Truth Rewrite)에 축적하고, `okf-consume` · `okf-generate` · `okf-garden`과 `validate.py kb --strict` (`0 errors, 0 warnings`) 통과 후 로컬 Git에 커밋합니다 (일회성 실행 명세 · 로테이션 로그는 `archive/{runs,logs}/` 분리 보관).
 4. **`04 · 반복 줄이기 (Automate)`**: 2회 이상 검증된 반복 절차는 `.agents/skills/<name>/SKILL.md`로 묶어 재사용하고, 자율 위임 경계(`읽기·조회·초안 = 자율` / `원본 수정·외부 발송·실DB·결제·git push = 사람 최종 승인`)를 준수합니다.
 5. **`05 · 분업 지휘하기 (Orchestrate)`**: 모호한 요청은 역질문(`Ask-Before-Assuming`, 최대 3문항)으로 기준을 잠근 뒤 `1장 기획서`와 합격 기준표(체크리스트)로 조사 · 작성 · 검수 역할을 분리 실행합니다.
 
@@ -68,8 +68,8 @@
    # Windows: C:\workspace\<DESK_SLUG> / macOS: ~/workspace/<DESK_SLUG>
    git clone https://github.com/<내-계정>/<DESK_SLUG>.git
    cd <DESK_SLUG>
-   uv run --no-cache --script scripts/sync_desk.py --init
-   uv run --no-cache --script scripts/check_desk.py
+   uv run --script scripts/sync_desk.py --init
+   uv run --script scripts/check_desk.py
    ```
    > Git `HEAD`의 `CLAUDE.md`가 `@AGENTS.md`이므로 복제 직후 에이전트를 먼저 열어도 `AGENTS.md`의 새 PC 자가 복구 규칙에 따라 `scripts/sync_desk.py --init`이 자동 실행됩니다.
 
@@ -85,22 +85,27 @@
     ```
 - **`STAGE 03 · Multi-Workspace 지휘` (`P.12`)**:
   - 본 개인 작업장을 **본부 워크스페이스(`HQ: What & Why` — 통합 맥락 · 지식함 · 목표 명세)**로 두고, 제품/웹 · 문서 · 데이터별 **전문 실행 워크스페이스(`Target Workspaces: How`)**를 분리 · 지휘하여 검증 통과 산출물과 이력만 본부 `kb/`로 회수합니다.
+  - 전용 형제 프로젝트(`../<slug>`)를 새로 열거나 기존 외부 폴더의 Tri-Agent 하네스를 정비할 때 선택형 [`build-harness`](.agents/skills/build-harness/SKILL.md) 스킬(`verify_harness.py`)을 사용합니다.
 
 ---
 
 ## 7. 상시 운영 명령어 치트시트
 
 ```bash
-# 1. 작업장 전체 환경 · OS 링크 · 보안 · OKF 자가 진단
-uv run --no-cache --script scripts/check_desk.py
+# 1. 작업장 전체 환경 · OS 링크 · 보안 · OKF v0.3 자가 진단
+uv run --script scripts/check_desk.py
 
 # 2. OS 네이티브 링크 / 훅 복구 또는 .env 변경 후 선택형 MCP 동기화
-uv run --no-cache --script scripts/sync_desk.py
+uv run --script scripts/sync_desk.py
 
-# 3. 지식함(kb/) OKF v0.1 정합성 단독 검증
-uv run --no-cache --script .agents/skills/manage-okf-knowledge/scripts/validate_okf.py kb
+# 3. 지식함(kb/) OKF v0.3 엄격 검증 · 건강 감사
+uv run --script .agents/skills/okf-generate/scripts/validate.py kb --strict
+uv run --script .agents/skills/okf-garden/scripts/audit_okf.py kb --strict
 
-# 4. 지식함(kb/) 목차 트리 확인 및 키워드 검색
-uv run --no-cache --script .agents/skills/explore-okf-knowledge/scripts/search_okf.py kb --sitemap
-uv run --no-cache --script .agents/skills/explore-okf-knowledge/scripts/search_okf.py kb -q "<검색어>"
+# 4. 지식함(kb/) 개념 스캔 및 키워드 검색
+uv run --script .agents/skills/okf-consume/scripts/scan.py kb
+uv run --script .agents/skills/okf-consume/scripts/scan.py kb --grep "<검색어>"
+
+# 5. (선택) 형제 프로젝트(../<slug>) 하네스 읽기 전용 진단
+uv run --script .agents/skills/build-harness/scripts/verify_harness.py --diagnose "../<slug>"
 ```

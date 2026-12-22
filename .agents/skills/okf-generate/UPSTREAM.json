@@ -1,0 +1,73 @@
+{
+  "repository": "https://github.com/open-knowledge-format/open-knowledge-format",
+  "commit": "dfef2d1572aba0f9a1b7d305f6cf02836b62cce1",
+  "license": "Apache-2.0",
+  "skill": "okf-generate",
+  "vendored_at": "2026-12-22",
+  "files": {
+    "LICENSE.md": {
+      "upstream_path": "LICENSE.md",
+      "upstream_sha256": "8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac",
+      "vendored_sha256": "8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac",
+      "modified": false
+    },
+    "SKILL.md": {
+      "upstream_path": "skills/okf-generate/SKILL.md",
+      "upstream_sha256": "ac0b0105b71b300c2c2a75d36846b0aeeb14630d5c4a2db98cec3563ee98d0af",
+      "vendored_sha256": "f8831bf41872c9e9f438223bdf94a2c508eafe980a903067b395d260c93b0680",
+      "modified": true
+    },
+    "references/attested-computations.md": {
+      "upstream_path": "skills/okf-generate/references/attested-computations.md",
+      "upstream_sha256": "f5b850051dd162605f07efed162adcbd1e203a65105e16a65e94011d10d3a238",
+      "vendored_sha256": "f5b850051dd162605f07efed162adcbd1e203a65105e16a65e94011d10d3a238",
+      "modified": false
+    },
+    "references/frontmatter.md": {
+      "upstream_path": "skills/okf-generate/references/frontmatter.md",
+      "upstream_sha256": "09cf7e1c93faa98d4acb99101758b0f5c75a629706810be15e682e68dab187b1",
+      "vendored_sha256": "09cf7e1c93faa98d4acb99101758b0f5c75a629706810be15e682e68dab187b1",
+      "modified": false
+    },
+    "references/migration.md": {
+      "upstream_path": "skills/okf-generate/references/migration.md",
+      "upstream_sha256": "3892182f93cfbf0457b3234ee09ed07c06fb2defc6360a1a4b1c84a913b09179",
+      "vendored_sha256": "3892182f93cfbf0457b3234ee09ed07c06fb2defc6360a1a4b1c84a913b09179",
+      "modified": false
+    },
+    "references/templates.md": {
+      "upstream_path": "skills/okf-generate/references/templates.md",
+      "upstream_sha256": "55ef992ec10fad7760131c7c6cdd5f9aa4d8c7d1eaea25b6f639f98807ca8f04",
+      "vendored_sha256": "55ef992ec10fad7760131c7c6cdd5f9aa4d8c7d1eaea25b6f639f98807ca8f04",
+      "modified": false
+    },
+    "scripts/validate.py": {
+      "upstream_path": "skills/okf-generate/scripts/validate.py",
+      "upstream_sha256": "7f92df7d6a2118a5b7e5c388aa97de48f6ad31b942abc9e2fc7d344830661f49",
+      "vendored_sha256": "0e8f7b2149001be2e0bb163931ba75c6628e12c7f12421067edcc39b62dfeb2f",
+      "modified": true
+    }
+  },
+  "patches": [
+    {
+      "id": "P0-pep723",
+      "file": "scripts/validate.py",
+      "summary": "Insert 4-line PEP 723 metadata block (# requires-python = '>=3.11', # dependencies = ['pyyaml==6.0.5']) after shebang with 0 logic lines changed; locked via uv lock --script (scripts/validate.py.lock)."
+    },
+    {
+      "id": "P1-uv-fail-closed",
+      "file": "SKILL.md",
+      "summary": "Use uv run --script with lockfile-pinned pyyaml==6.0.5 (Fail-Closed) and document corporate TLS proxy (UV_NATIVE_TLS=1/SSL_CERT_FILE)."
+    },
+    {
+      "id": "P2-first-party-and-evergreen-rewrite",
+      "file": "SKILL.md",
+      "summary": "Clarify per SPEC §5 that pure internal first-party working notes may omit sources, and rewrite Git-backed evergreen summary/hub concepts in place (with Gitless .desk/backups/ + explicit approval contract)."
+    },
+    {
+      "id": "P3-profile-ux-and-garden-delegation",
+      "file": "SKILL.md",
+      "summary": "Allow profile-scoped plain-language UX in routine non-audit responses and delegate holistic health audits, soft budgets, inbound backlinks, batch moves, and external log rotation to okf-garden."
+    }
+  ]
+}

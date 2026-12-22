@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Cross-Platform Environment, Dual-Mode Tri-Agent Linking, MaskitSec & OKF Verifier (v1.0.0).
+"""Cross-Platform Environment, Dual-Mode Tri-Agent Linking, MaskitSec & OKF Verifier (v1.1.0).
 
 Full Mode Checks:
 1. 4-Core Runtimes (`git`, `uv`, `node`, `pnpm`) with OS-aware install hints.
@@ -17,7 +17,7 @@ Full Mode Checks:
 4. `.claude/settings.json` Dual Lock (`Read(./.env)`, `Edit(./.env)` present; `Read(./.env.*)` absent).
 5. Git Hooks (`pre-commit`, `pre-push`, `post-checkout`, `post-merge` templates LF-only; Factory installs 2, Active Desk installs 4).
 6. `MaskitSec` Security Scan (forbidden files, `.env` secret literals, API token patterns, Korean RRN).
-7. OKF v0.1 Validation (`validate_okf.py kb` via `sys.executable`).
+7. OKF v0.3 Validation (`validate.py kb --strict` via `uv run --script`).
 
 Preflight Mode (`--preflight`):
 Read-only Act 1 check for `workshop-desk-template` (4-core runtimes, parent dir cloud-sync warning,
@@ -146,11 +146,17 @@ def is_ignored_mirror_path(rel_parts: tuple[str, ...]) -> bool:
     return False
 
 
-def run_cmd(cmd: list[str], cwd: Path | None = None, timeout: int = 15) -> tuple[int, str, str]:
+def run_cmd(
+    cmd: list[str],
+    cwd: Path | None = None,
+    timeout: int = 15,
+    env: dict[str, str] | None = None,
+) -> tuple[int, str, str]:
     try:
         proc = subprocess.run(
             cmd,
             cwd=str(cwd) if cwd else None,
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -319,7 +325,7 @@ def check_skills_parity_factory(desk_root: Path) -> list[str]:
         issues.append(".claude/skills/ must be a physical mirror directory in Factory Mode, not a symlink/junction.")
         return issues
     if not dst_root.is_dir():
-        issues.append(".claude/skills/ directory is missing (`uv run --no-cache --script scripts/sync_desk.py` 실행 필요).")
+        issues.append(".claude/skills/ directory is missing (`uv run --script scripts/sync_desk.py` 실행 필요).")
         return issues
 
     src_files, src_links = collect_skill_files(src_root)
@@ -439,7 +445,7 @@ def check_tri_agent_linking(desk_root: Path) -> dict[str, Any]:
         if claude_skills.exists():
             issues.append(".claude/skills must be an OS-native symlink or NTFS Junction, not duplicated regular files.")
         else:
-            issues.append(".claude/skills link is missing (`uv run --no-cache --script scripts/sync_desk.py` 실행 필요).")
+            issues.append(".claude/skills link is missing (`uv run --script scripts/sync_desk.py` 실행 필요).")
     else:
         if os.name == "nt" and persisted_strategy == "windows-fallback" and not is_junction(claude_skills):
             issues.append(".claude/skills must be an NTFS Junction under windows-fallback strategy.")
@@ -462,7 +468,7 @@ def check_tri_agent_linking(desk_root: Path) -> dict[str, Any]:
         except OSError as exc:
             issues.append(f"CLAUDE.md symlink is broken: {exc}")
     elif not claude_md.exists():
-        issues.append("CLAUDE.md is missing (`uv run --no-cache --script scripts/sync_desk.py` 실행 필요).")
+        issues.append("CLAUDE.md is missing (`uv run --script scripts/sync_desk.py` 실행 필요).")
     else:
         try:
             if not claude_md.is_file() or not os.path.samefile(agents_md, claude_md):
@@ -792,13 +798,20 @@ def check_maskitsec_full(desk_root: Path) -> dict[str, Any]:
 
 def check_okf_bundle(desk_root: Path) -> dict[str, Any]:
     kb_dir = desk_root / "kb"
-    validator = desk_root / ".agents" / "skills" / "manage-okf-knowledge" / "scripts" / "validate_okf.py"
+    validator = desk_root / ".agents" / "skills" / "okf-generate" / "scripts" / "validate.py"
     if not kb_dir.is_dir():
-        return {"status": "FAIL", "errors": 1, "warnings": 0, "detail": "kb/ directory is missing."}
+        return {"status": "FAIL", "errors": 1, "warnings": 0, "info": 0, "detail": "kb/ directory is missing."}
     if not validator.is_file():
-        return {"status": "FAIL", "errors": 1, "warnings": 0, "detail": "validate_okf.py is missing."}
+        return {"status": "FAIL", "errors": 1, "warnings": 0, "info": 0, "detail": "validate.py is missing."}
 
-    rc, out, err = run_cmd([sys.executable, str(validator), str(kb_dir), "--json"], cwd=desk_root, timeout=20)
+    uv_bin = resolve_binary("uv") or "uv"
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    rc, out, err = run_cmd(
+        [uv_bin, "run", "--script", str(validator), str(kb_dir), "--strict", "--json"],
+        cwd=desk_root,
+        timeout=120,
+        env=env,
+    )
     try:
         parsed = json.loads(out)
     except json.JSONDecodeError:
@@ -806,18 +819,21 @@ def check_okf_bundle(desk_root: Path) -> dict[str, Any]:
             "status": "FAIL",
             "errors": 1,
             "warnings": 0,
-            "detail": (err or out or f"validate_okf.py exited with {rc}").strip(),
+            "info": 0,
+            "detail": (err or out or f"validate.py exited with {rc}").strip(),
         }
 
     errors = int(parsed.get("errors", 0))
     warnings = int(parsed.get("warnings", 0))
+    info = int(parsed.get("info", 0))
     findings = parsed.get("findings", [])
     return {
-        "status": "PASS" if (rc == 0 and errors == 0) else "FAIL",
+        "status": "PASS" if (rc == 0 and errors == 0 and warnings == 0) else "FAIL",
         "errors": errors,
         "warnings": warnings,
+        "info": info,
         "findings": findings,
-        "detail": f"OKF validation: {errors} error(s), {warnings} warning(s)",
+        "detail": f"OKF v0.3 validation: {errors} error(s), {warnings} warning(s), {info} info",
     }
 
 
@@ -829,6 +845,12 @@ def check_factory_assets(desk_root: Path) -> dict[str, Any]:
         ".agents/skills/setup-desk/SKILL.md",
         ".agents/skills/setup-desk/seeds/AGENTS-template.md",
         ".agents/skills/setup-desk/seeds/README-desk-template.md",
+        ".agents/skills/okf-consume/SKILL.md",
+        ".agents/skills/okf-generate/SKILL.md",
+        ".agents/skills/okf-garden/SKILL.md",
+        ".agents/skills/build-harness/SKILL.md",
+        "archive/runs/.gitkeep",
+        "archive/logs/.gitkeep",
     ]
     issues = [f"Missing Factory asset: {rel}" for rel in required if not (desk_root / rel).is_file()]
     return {
@@ -953,14 +975,17 @@ def run_pre_commit_checks(desk_root: Path) -> dict[str, Any]:
     if factory and any(p.startswith(".agents/skills/") or p.startswith(".claude/skills/") for p in all_staged):
         parity_issues = check_skills_parity_factory(desk_root)
         for p_issue in parity_issues:
-            issues.append(f"{p_issue} (run `uv run --no-cache --script scripts/sync_desk.py` and stage both directories)")
+            issues.append(f"{p_issue} (run `uv run --script scripts/sync_desk.py` and stage both directories)")
 
     if any(p.startswith("kb/") for p in all_staged):
         okf_r = check_okf_bundle(desk_root)
         if okf_r["status"] != "PASS":
             issues.append(f"OKF validation failed ({okf_r['detail']})")
             for finding in okf_r.get("findings", []):
-                issues.append(f"  - [{finding.get('severity', '').upper()}] {finding.get('path')}: {finding.get('message')}")
+                level = str(finding.get("level", "")).upper()
+                code = str(finding.get("code", "")).strip()
+                tag = f"{level} {code}".strip()
+                issues.append(f"  - [{tag}] {finding.get('path')}: {finding.get('message')}")
 
     return {
         "mode": "pre-commit",
@@ -1043,9 +1068,12 @@ def print_full_report(report: dict[str, Any]) -> None:
         print(f"    - [FAIL] {issue}")
 
     okf = report["okf_bundle"]
-    print(f"[7] OKF v0.1 Bundle (kb/)      : {okf['status']} ({okf['detail']})")
+    print(f"[7] OKF v0.3 Bundle (kb/)      : {okf['status']} ({okf['detail']})")
     for finding in okf.get("findings", []):
-        print(f"    - [{finding.get('severity', '').upper()}] {finding.get('path')}: {finding.get('message')}")
+        level = str(finding.get("level", "")).upper()
+        code = str(finding.get("code", "")).strip()
+        tag = f"{level} {code}".strip()
+        print(f"    - [{tag}] {finding.get('path')}: {finding.get('message')}")
 
     print("----------------------------------------------------------")
     print(f"OVERALL RESULT                 : {'PASS (Exit Code 0)' if report['overall_pass'] else 'FAIL (Exit Code 1)'}")

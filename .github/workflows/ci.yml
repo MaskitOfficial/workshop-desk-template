@@ -43,17 +43,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-cache --script scripts/sync_desk.py --check-only
-          uv run --no-cache --script scripts/check_desk.py --preflight
-          uv run --no-cache --script scripts/sync_desk.py
-          uv run --no-cache --script scripts/check_desk.py
-          UV_OFFLINE=1 uv run --no-cache --script .agents/skills/manage-okf-knowledge/scripts/validate_okf.py kb
-          UV_OFFLINE=1 uv run --no-cache --script .agents/skills/explore-okf-knowledge/scripts/search_okf.py kb --sitemap
+          export PYTHONDONTWRITEBYTECODE=1
+          uv run --script scripts/sync_desk.py --check-only
+          uv run --script scripts/check_desk.py --preflight
+          uv run --script scripts/sync_desk.py
+          uv run --script scripts/check_desk.py
+          uv run --script .agents/skills/okf-generate/scripts/validate.py kb --strict
+          uv run --script .agents/skills/okf-consume/scripts/scan.py kb
+          uv run --script .agents/skills/okf-garden/scripts/audit_okf.py kb --strict --json
+          uv run --script .agents/skills/build-harness/scripts/verify_harness.py --diagnose .
 
       - name: Cross-OS Clean-Room E2E Suite
         shell: bash
         run: |
           set -euo pipefail
+          export PYTHONDONTWRITEBYTECODE=1
           uv run --python ">=3.12" python -X utf8 - <<'PY'
           # -*- coding: utf-8 -*-
           from __future__ import annotations
@@ -77,6 +81,8 @@ jobs:
           REPO_ROOT = Path.cwd().resolve()
           UV_BIN = shutil.which("uv") or "uv"
           GIT_BIN = shutil.which("git") or "git"
+          CORE_SKILLS = ("okf-consume", "okf-generate", "okf-garden", "build-harness")
+          FACTORY_SKILLS = tuple(sorted((*CORE_SKILLS, "setup-desk")))
 
 
           def is_ntfs_junction(path: Path) -> bool:
@@ -134,10 +140,12 @@ jobs:
               env: dict[str, str] | None = None,
               expect_ok: bool = True,
           ) -> subprocess.CompletedProcess[str]:
+              effective_env = dict(os.environ if env is None else env)
+              effective_env["PYTHONDONTWRITEBYTECODE"] = "1"
               proc = subprocess.run(
                   cmd,
                   cwd=str(cwd),
-                  env=env,
+                  env=effective_env,
                   capture_output=True,
                   text=True,
                   encoding="utf-8",
@@ -169,7 +177,7 @@ jobs:
 
 
           def main() -> None:
-              # 1. Verify 0 symlinks (120000) & 0 CRLF in tracked files
+              # 1. Verify 0 symlinks (120000), 0 CRLF, 0 __pycache__, and 5 mirrored Factory skills
               ls_s = run([GIT_BIN, "ls-files", "-s"], cwd=REPO_ROOT).stdout
               symlinks_git = [
                   line for line in ls_s.splitlines() if line.strip() and line.split(None, 3)[0] == "120000"
@@ -182,14 +190,27 @@ jobs:
                   if p.strip()
               ]
               crlf_files: list[str] = []
+              pycache_files: list[str] = []
               for rel in tracked:
+                  if "__pycache__" in Path(rel).parts or rel.endswith((".pyc", ".pyo")):
+                      pycache_files.append(rel)
                   fp = REPO_ROOT / rel
                   assert not fp.is_symlink(), f"Tracked file is a symlink on disk: {rel}"
                   raw = fp.read_bytes()
                   if b"\x00" not in raw[:8192] and b"\r\n" in raw:
                       crlf_files.append(rel)
               assert not crlf_files, f"CRLF detected in tracked files: {crlf_files}"
-              print("[E2E 1/9 PASS] 0 symlinks (120000) & 0 CRLF in tracked files")
+              assert not pycache_files, f"__pycache__/pyc detected in tracked files: {pycache_files}"
+
+              agents_skill_names = tuple(
+                  sorted(p.name for p in (REPO_ROOT / ".agents" / "skills").iterdir() if p.is_dir())
+              )
+              claude_skill_names = tuple(
+                  sorted(p.name for p in (REPO_ROOT / ".claude" / "skills").iterdir() if p.is_dir())
+              )
+              assert agents_skill_names == FACTORY_SKILLS, f"Unexpected .agents/skills: {agents_skill_names}"
+              assert claude_skill_names == FACTORY_SKILLS, f"Unexpected .claude/skills: {claude_skill_names}"
+              print("[E2E 1/9 PASS] 0 symlinks (120000), 0 CRLF, 0 __pycache__, 5 Factory skills mirrored")
 
               runner_temp = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()).resolve()
               e2e_root = runner_temp / f"wdesk-e2e-{os.getpid()}-{uuid.uuid4().hex[:8]}"
@@ -201,13 +222,12 @@ jobs:
                   maskit_dir.mkdir(parents=True, exist_ok=True)
                   factory_clone = maskit_dir / "workshop-desk-template"
                   run([GIT_BIN, "clone", REPO_ROOT.as_posix(), str(factory_clone)], cwd=maskit_dir)
-                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/sync_desk.py"], cwd=factory_clone)
+                  run([UV_BIN, "run", "--script", "scripts/sync_desk.py"], cwd=factory_clone)
 
                   run(
                       [
                           UV_BIN,
                           "run",
-                          "--no-cache",
                           "--script",
                           "scripts/provision_desk.py",
                           "--slug",
@@ -238,23 +258,72 @@ jobs:
                   assert minsu_desk.is_dir(), "minsu-desk was not created"
                   assert not (minsu_desk / "LICENSE").exists(), "LICENSE must not be copied to spawned desk"
                   assert not (minsu_desk / ".github").exists(), ".github must not be copied to spawned desk"
+                  provisioned_skills = tuple(
+                      sorted(p.name for p in (minsu_desk / ".agents" / "skills").iterdir() if p.is_dir())
+                  )
+                  assert provisioned_skills == tuple(sorted(CORE_SKILLS)), (
+                      f"Unexpected provisioned skills: {provisioned_skills}"
+                  )
+                  assert (minsu_desk / "archive" / "runs" / ".gitkeep").is_file(), "archive/runs/.gitkeep missing"
+                  assert (minsu_desk / "archive" / "logs" / ".gitkeep").is_file(), "archive/logs/.gitkeep missing"
+                  for skill_name in CORE_SKILLS:
+                      assert (minsu_desk / ".agents" / "skills" / skill_name / "SKILL.md").is_file(), (
+                          f"Missing provisioned core skill: {skill_name}"
+                      )
+                      assert (minsu_desk / ".claude" / "skills" / skill_name / "SKILL.md").is_file(), (
+                          f"Core skill not live-linked via .claude/skills: {skill_name}"
+                      )
 
-                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/check_desk.py"], cwd=minsu_desk)
-                  env_offline = dict(os.environ)
-                  env_offline["UV_OFFLINE"] = "1"
+                  run([UV_BIN, "run", "--script", "scripts/check_desk.py"], cwd=minsu_desk)
+
                   okf_proc = run(
                       [
                           UV_BIN,
                           "run",
-                          "--no-cache",
                           "--script",
-                          ".agents/skills/manage-okf-knowledge/scripts/validate_okf.py",
+                          ".agents/skills/okf-generate/scripts/validate.py",
                           "kb",
+                          "--strict",
+                          "--json",
                       ],
                       cwd=minsu_desk,
-                      env=env_offline,
                   )
-                  assert "0 error(s), 0 warning(s)" in okf_proc.stdout, okf_proc.stdout
+                  okf_data = json.loads(okf_proc.stdout)
+                  assert okf_data["errors"] == 0 and okf_data["warnings"] == 0, okf_data
+
+                  audit_proc = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/okf-garden/scripts/audit_okf.py",
+                          "kb",
+                          "--strict",
+                          "--json",
+                      ],
+                      cwd=minsu_desk,
+                  )
+                  audit_data = json.loads(audit_proc.stdout)
+                  assert (
+                      audit_data["conformance"]["errors"] == 0
+                      and audit_data["conformance"]["warnings"] == 0
+                  ), audit_data
+
+                  diag_proc = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/build-harness/scripts/verify_harness.py",
+                          "--diagnose",
+                          ".",
+                          "--json",
+                      ],
+                      cwd=minsu_desk,
+                  )
+                  diag_data = json.loads(diag_proc.stdout)
+                  assert diag_data["read_only_verified"] is True, diag_data
+
                   head_claude = run_bytes([GIT_BIN, "show", "HEAD:CLAUDE.md"], cwd=minsu_desk).stdout
                   assert head_claude == b"@AGENTS.md\n", f"Unexpected HEAD:CLAUDE.md: {head_claude!r}"
 
@@ -267,14 +336,16 @@ jobs:
                   assert mirrored_skill.is_file(), "Live skill was not immediately visible via .claude/skills"
                   assert mirrored_skill.read_text(encoding="utf-8") == live_content
                   rmtree_force(live_skill_dir)
-                  print("[E2E 2/9 PASS] Factory untouched, minsu-desk PASS, HEAD:CLAUDE.md OK, live skill link OK")
+                  print(
+                      "[E2E 2/9 PASS] Factory untouched, minsu-desk 4 core skills + archive/, "
+                      "OKF v0.3 strict PASS, audit/diagnose PASS, HEAD:CLAUDE.md & live link OK"
+                  )
 
                   # 3. Spawn winfb-desk (--link-strategy windows-fallback) + NTFS/Hardlink/Auto-Heal/Rollback/Conflict
                   run(
                       [
                           UV_BIN,
                           "run",
-                          "--no-cache",
                           "--script",
                           "scripts/provision_desk.py",
                           "--slug",
@@ -299,7 +370,7 @@ jobs:
                       cwd=factory_clone,
                   )
                   winfb_desk = maskit_dir / "winfb-desk"
-                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/check_desk.py"], cwd=winfb_desk)
+                  run([UV_BIN, "run", "--script", "scripts/check_desk.py"], cwd=winfb_desk)
 
                   winfb_agents = winfb_desk / "AGENTS.md"
                   winfb_claude = winfb_desk / "CLAUDE.md"
@@ -322,7 +393,7 @@ jobs:
                   atomic_replace_text(winfb_claude, orig_agents + "\n<!-- atomic-claude-edit -->\n")
                   assert not os.path.samefile(winfb_agents, winfb_claude), "os.replace should break hardlink"
                   run(
-                      [UV_BIN, "run", "--no-cache", "--script", "scripts/sync_desk.py", "--heal-links"],
+                      [UV_BIN, "run", "--script", "scripts/sync_desk.py", "--heal-links"],
                       cwd=winfb_desk,
                   )
                   assert "<!-- atomic-claude-edit -->" in winfb_agents.read_text(encoding="utf-8")
@@ -351,7 +422,7 @@ jobs:
                   atomic_replace_text(winfb_agents, agents_after_rb + "\n<!-- conflict-agents -->\n")
                   atomic_replace_text(winfb_claude, agents_after_rb + "\n<!-- conflict-claude -->\n")
                   conflict_proc = run(
-                      [UV_BIN, "run", "--no-cache", "--script", "scripts/sync_desk.py", "--heal-links"],
+                      [UV_BIN, "run", "--script", "scripts/sync_desk.py", "--heal-links"],
                       cwd=winfb_desk,
                       expect_ok=False,
                   )
@@ -366,7 +437,6 @@ jobs:
                       [
                           UV_BIN,
                           "run",
-                          "--no-cache",
                           "--script",
                           "scripts/check_desk.py",
                           "--simulate-os",
@@ -379,36 +449,50 @@ jobs:
                   )
                   assert "WARN" in cp949_chk.stdout and "onedrive" in cp949_chk.stdout.lower(), cp949_chk.stdout
 
-                  env_cp949_offline = dict(env_cp949)
-                  env_cp949_offline["UV_OFFLINE"] = "1"
-                  run(
+                  cp949_val = run(
                       [
                           UV_BIN,
                           "run",
-                          "--no-cache",
                           "--script",
-                          ".agents/skills/manage-okf-knowledge/scripts/validate_okf.py",
+                          ".agents/skills/okf-generate/scripts/validate.py",
                           "kb",
+                          "--strict",
+                          "--json",
                       ],
                       cwd=minsu_desk,
-                      env=env_cp949_offline,
+                      env=env_cp949,
                   )
-                  run(
-                      [
-                          UV_BIN,
-                          "run",
-                          "--no-cache",
-                          "--script",
-                          ".agents/skills/explore-okf-knowledge/scripts/search_okf.py",
-                          "kb",
-                          "--sitemap",
-                      ],
-                      cwd=minsu_desk,
-                      env=env_cp949_offline,
-                  )
-                  print("[E2E 4/9 PASS] PYTHONIOENCODING=cp949 & OneDrive warning")
+                  cp949_val_data = json.loads(cp949_val.stdout)
+                  assert cp949_val_data["errors"] == 0 and cp949_val_data["warnings"] == 0, cp949_val_data
 
-                  # 5. UV_OFFLINE=1 multiline YAML (>- , | , block lists, quoted comma inline list)
+                  run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/okf-consume/scripts/scan.py",
+                          "kb",
+                      ],
+                      cwd=minsu_desk,
+                      env=env_cp949,
+                  )
+                  cp949_scan_json = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/okf-consume/scripts/scan.py",
+                          "kb",
+                          "--json",
+                      ],
+                      cwd=minsu_desk,
+                      env=env_cp949,
+                  )
+                  cp949_scan_data = json.loads(cp949_scan_json.stdout)
+                  assert len(cp949_scan_data["concepts"]) >= 2, cp949_scan_data
+                  print("[E2E 4/9 PASS] PYTHONIOENCODING=cp949, OneDrive warning, validate.py & scan.py")
+
+                  # 5. Multiline YAML + OKF v0.3 validate/scan/audit/move_okf dry-run & verify_harness --diagnose
                   multiline_doc = "\n".join(
                       [
                           "---",
@@ -422,19 +506,20 @@ jobs:
                           "tags:",
                           "  - finance",
                           '  - "settlement, vat"',
-                          'keywords: [alpha, "beta, gamma", \'delta\']',
-                          'timestamp: "2026-12-14T00:00:00Z"',
+                          'x-keywords: [alpha, "beta, gamma", \'delta\']',
+                          "generated:",
+                          '  by: "process:e2e-test"',
+                          '  at: "2026-12-14T00:00:00Z"',
                           "---",
                           "",
                           "# Multiline Settlement Verification Guide",
                           "",
-                          "Multiline YAML frontmatter offline verification document.",
+                          "Multiline YAML frontmatter OKF v0.3 verification document.",
                           "",
                       ]
                   )
-                  (minsu_desk / "kb" / "references" / "multiline-guide.md").write_text(
-                      multiline_doc, encoding="utf-8", newline="\n"
-                  )
+                  multi_path = minsu_desk / "kb" / "references" / "multiline-guide.md"
+                  multi_path.write_text(multiline_doc, encoding="utf-8", newline="\n")
                   ref_idx = minsu_desk / "kb" / "references" / "index.md"
                   ref_idx.write_text(
                       ref_idx.read_text(encoding="utf-8").rstrip("\n")
@@ -451,7 +536,7 @@ jobs:
                       if not inserted and line.startswith("## "):
                           new_log_lines.append("")
                           new_log_lines.append(
-                              "- **Creation**: Added [Multiline Settlement Verification Guide](references/multiline-guide.md) for offline YAML verification."
+                              "- **Creation**: Added [Multiline Settlement Verification Guide](references/multiline-guide.md)."
                           )
                           inserted = True
                   log_path.write_text("\n".join(new_log_lines).rstrip("\n") + "\n", encoding="utf-8", newline="\n")
@@ -460,48 +545,104 @@ jobs:
                       [
                           UV_BIN,
                           "run",
-                          "--no-cache",
                           "--script",
-                          ".agents/skills/manage-okf-knowledge/scripts/validate_okf.py",
+                          ".agents/skills/okf-generate/scripts/validate.py",
                           "kb",
+                          "--strict",
+                          "--json",
                       ],
                       cwd=minsu_desk,
-                      env=env_offline,
                   )
-                  assert "0 error(s), 0 warning(s)" in val_multi.stdout, val_multi.stdout
+                  val_multi_data = json.loads(val_multi.stdout)
+                  assert val_multi_data["errors"] == 0 and val_multi_data["warnings"] == 0, val_multi_data
+
                   search_multi = run(
                       [
                           UV_BIN,
                           "run",
-                          "--no-cache",
                           "--script",
-                          ".agents/skills/explore-okf-knowledge/scripts/search_okf.py",
+                          ".agents/skills/okf-consume/scripts/scan.py",
                           "kb",
                           "--tag",
                           "settlement, vat",
                           "--json",
                       ],
                       cwd=minsu_desk,
-                      env=env_offline,
                   )
                   search_data = json.loads(search_multi.stdout)
-                  assert search_data["total_matches"] == 1, search_data
-                  assert "settlement, vat" in search_data["results"][0]["tags"], search_data
+                  assert len(search_data["concepts"]) == 1, search_data
+                  assert "settlement, vat" in search_data["concepts"][0]["tags"], search_data
+
+                  audit_multi = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/okf-garden/scripts/audit_okf.py",
+                          "kb",
+                          "--strict",
+                          "--json",
+                      ],
+                      cwd=minsu_desk,
+                  )
+                  audit_multi_data = json.loads(audit_multi.stdout)
+                  assert (
+                      audit_multi_data["conformance"]["errors"] == 0
+                      and audit_multi_data["conformance"]["warnings"] == 0
+                  ), audit_multi_data
+
                   run([GIT_BIN, "add", "kb"], cwd=minsu_desk)
                   run([GIT_BIN, "commit", "-m", "docs(kb): add multiline YAML reference"], cwd=minsu_desk)
-                  print("[E2E 5/9 PASS] UV_OFFLINE=1 multiline YAML validate_okf & search_okf")
+
+                  move_dry = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/okf-garden/scripts/move_okf.py",
+                          "move",
+                          "kb",
+                          "--map",
+                          "references/multiline-guide.md:../archive/runs/2026-12/multiline-guide.md",
+                          "--json",
+                      ],
+                      cwd=minsu_desk,
+                  )
+                  move_dry_data = json.loads(move_dry.stdout)
+                  assert move_dry_data["mode"] == "dry-run", move_dry_data
+                  assert len(move_dry_data["moves"]) == 1, move_dry_data
+                  assert move_dry_data["moves"][0]["external"] is True, move_dry_data
+                  assert multi_path.is_file(), "move_okf.py dry-run must not mutate disk"
+
+                  diag_multi = run(
+                      [
+                          UV_BIN,
+                          "run",
+                          "--script",
+                          ".agents/skills/build-harness/scripts/verify_harness.py",
+                          "--diagnose",
+                          ".",
+                          "--json",
+                      ],
+                      cwd=minsu_desk,
+                  )
+                  diag_multi_data = json.loads(diag_multi.stdout)
+                  assert diag_multi_data["read_only_verified"] is True, diag_multi_data
+                  print(
+                      "[E2E 5/9 PASS] Multiline YAML validate.py --strict, scan.py --tag, "
+                      "audit_okf.py, move_okf.py dry-run & verify_harness --diagnose"
+                  )
 
                   # 6. .zip extraction simulation (factory copy without .git/)
                   zip_root = e2e_root / "zip-sim"
                   zip_factory = zip_root / "workshop-desk-template"
                   shutil.copytree(factory_clone, zip_factory, ignore=shutil.ignore_patterns(".git"))
                   assert not (zip_factory / ".git").exists()
-                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/check_desk.py", "--preflight"], cwd=zip_factory)
+                  run([UV_BIN, "run", "--script", "scripts/check_desk.py", "--preflight"], cwd=zip_factory)
                   run(
                       [
                           UV_BIN,
                           "run",
-                          "--no-cache",
                           "--script",
                           "scripts/provision_desk.py",
                           "--slug",
@@ -524,7 +665,11 @@ jobs:
                       cwd=zip_factory,
                   )
                   zip_user_desk = zip_root / "zip-user-desk"
-                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/check_desk.py"], cwd=zip_user_desk)
+                  assert (zip_user_desk / "archive" / "runs" / ".gitkeep").is_file()
+                  assert (zip_user_desk / "archive" / "logs" / ".gitkeep").is_file()
+                  for skill_name in CORE_SKILLS:
+                      assert (zip_user_desk / ".agents" / "skills" / skill_name / "SKILL.md").is_file()
+                  run([UV_BIN, "run", "--script", "scripts/check_desk.py"], cwd=zip_user_desk)
                   print("[E2E 6/9 PASS] .zip extraction (no .git) preflight -> provision -> check_desk")
 
                   # 7. Windows MCP cmd /c npx auto-wrap
@@ -537,7 +682,7 @@ jobs:
                       newline="\n",
                   )
                   run(
-                      [UV_BIN, "run", "--no-cache", "--script", "scripts/sync_desk.py", "--simulate-os", "windows"],
+                      [UV_BIN, "run", "--script", "scripts/sync_desk.py", "--simulate-os", "windows"],
                       cwd=zip_user_desk,
                   )
                   agy_mcp = json.loads((zip_user_desk / ".agents" / "mcp_config.json").read_text(encoding="utf-8"))
@@ -627,8 +772,8 @@ jobs:
                   assert pre_init_claude.read_bytes() == b"@AGENTS.md\n", (
                       f"Unexpected pre-init CLAUDE.md: {pre_init_claude.read_bytes()!r}"
                   )
-                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/sync_desk.py", "--init"], cwd=second_pc)
-                  run([UV_BIN, "run", "--no-cache", "--script", "scripts/check_desk.py"], cwd=second_pc)
+                  run([UV_BIN, "run", "--script", "scripts/sync_desk.py", "--init"], cwd=second_pc)
+                  run([UV_BIN, "run", "--script", "scripts/check_desk.py"], cwd=second_pc)
                   print("[E2E 9/9 PASS] pre-push guard, release override, bare repo push & 2nd-PC clone self-heal")
               finally:
                   rmtree_force(e2e_root)

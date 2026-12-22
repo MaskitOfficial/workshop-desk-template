@@ -60,7 +60,7 @@ find_uv() {
 }
 
 if UV_BIN=$(find_uv); then
-  "$UV_BIN" run --no-cache --script scripts/sync_desk.py --quiet-hooks || true
+  PYTHONDONTWRITEBYTECODE=1 "$UV_BIN" run --script scripts/sync_desk.py --quiet-hooks || true
 fi
 
 exit 0
