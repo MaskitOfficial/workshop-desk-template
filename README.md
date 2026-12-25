@@ -1,4 +1,4 @@
-# `workshop-desk-template` v1.1.0
+# `workshop-desk-template` v1.2.0
 
 특정 AI 도구나 모델이 바뀌어도 내 PC 폴더 안에 업무 규칙 · 재사용 매뉴얼 · 지식함이 자산으로 남는 개인 Agentic Workspace 스타터 템플릿입니다. Windows 10/11과 macOS에서 `Claude Code` · `Antigravity` · `Codex` 3대 에이전트를 모두 지원하며, 템플릿 원본은 그대로 둔 채 상위 폴더에 나만의 독립 작업장(`../<name>-desk`)을 5분 만에 만들어 줍니다.
 
@@ -228,7 +228,7 @@ API 키나 민감한 원본 자료가 실수로 에이전트 대화나 Git 저�
 
 ---
 
-## 5. 다른 PC에서 이어 쓰기 & 3단계 성장 로드맵
+## 5. 다른 PC에서 이어 쓰기 · 업데이트 & 3단계 성장 로드맵
 
 ### 노트북 ↔ 사무실 PC 동기화 (Private GitHub)
 
@@ -247,6 +247,23 @@ uv run --script scripts/check_desk.py
 ```
 
 - `.git/hooks/pre-push` 훅은 실수로 `workshop-desk-template` 원본 저장소에 푸시하는 것만 막아 주며, 본인 전용 Private 저장소 푸시는 정상 허용합니다.
+
+### 기존 작업장 업데이트 (3단계)
+
+이미 생성해 사용 중인 `../<이름>-desk`에 최신 템플릿 개선 사항을 반영하려면 별도 업그레이드 스크립트 없이 아래 3단계로 진행합니다 (`kb/` · `archive/` · `.env` · 커스텀 규칙/스킬 100% 보존):
+
+1. **`workshop-desk-template` 최신화**: 템플릿 폴더에서 `git pull`을 실행하거나 GitHub에서 새 ZIP을 내려받아 압축을 풉니다.
+2. **템플릿 폴더에서 에이전트 열기**: `workshop-desk-template` 폴더에서 `claude`, `agy .`, 또는 `codex --add-dir ..`(상위 폴더 쓰기 허용)로 세션을 엽니다.
+3. **한 줄로 원샷 업데이트 요청**: 아래 문장을 보내면 사전 백업 태그 생성, 변경 이식, 검증, 로컬 커밋까지 자동으로 완결합니다.
+   ```text
+   내 ../<이름>-desk를 최신 버전으로 업데이트해 줘.
+   ```
+- **1초 되돌리기**: 업데이트 결과가 마음에 들지 않으면 대상 작업장에서 직전 백업 태그로 즉시 복구할 수 있습니다:
+  ```bash
+  cd ../<이름>-desk
+  git reset --hard pre-upgrade-YYYYMMDD-HHMMSS
+  uv run --script scripts/sync_desk.py --heal-links
+  ```
 
 ### 3단계 실무 성장 로드맵
 
@@ -308,7 +325,8 @@ uv run --script scripts/check_desk.py
 
 ```text
 workshop-desk-template/
-├── README.md                                 # v1.1.0 입문 가이드 · 5분 시작하기 · 실전 요청 · 기술 참고
+├── README.md                                 # v1.2.0 입문 가이드 · 5분 시작하기 · 업데이트 · 기술 참고
+├── CHANGELOG.md                              # 에이전트 판별·이식용 구조화 버전 변경 이력 (v1.1.0~v1.2.0)
 ├── LICENSE                                   # Apache License 2.0 (Copyright 2026 Maskit Inc.)
 ├── AGENTS.md                                 # 불변 팩토리 부트스트랩 규칙서
 ├── CLAUDE.md                                 # Claude Code 진입 파일 (정확히 @AGENTS.md 일반 파일)
@@ -328,11 +346,13 @@ workshop-desk-template/
 │       ├── okf-generate/                     # OKF v0.3 지식 생성 · 엄격 검증 (validate.py --strict)
 │       ├── okf-garden/                       # OKF v0.3 건강 진단 · 손실 검증 · 안전 이관 (audit_okf.py, move_okf.py)
 │       ├── build-harness/                    # 선택형 형제 서브 워크스페이스(../<slug>) 하네스 구축 · 검증 (verify_harness.py)
-│       └── setup-desk/                       # 3-Act 불변 팩토리 오리엔테이션 + seeds/
-│           ├── SKILL.md
-│           └── seeds/
-│               ├── AGENTS-template.md        # <name>-desk용 개인화 AGENTS.md 시드
-│               └── README-desk-template.md   # <name>-desk용 개인화 README.md 시드
+│       ├── setup-desk/                       # 3-Act 불변 팩토리 오리엔테이션 + seeds/
+│       │   ├── SKILL.md
+│       │   └── seeds/
+│       │       ├── AGENTS-template.md        # <name>-desk용 개인화 AGENTS.md 시드
+│       │       └── README-desk-template.md   # <name>-desk용 개인화 README.md 시드
+│       └── update-desk/                      # 기존 작업장(../<slug>-desk) 무스크립트 원샷 자율 업데이트 (팩토리 전용)
+│           └── SKILL.md
 ├── .codex/
 │   └── config.toml.example                   # 선택형 Codex CLI MCP 설정 예시
 ├── playground/                               # 단일 파일 미니 웹 도구 실험 공간
@@ -341,7 +361,7 @@ workshop-desk-template/
 ├── archive/                                  # Layer 2 외부 아카이브 (runs/: 실행 명세, logs/: 로테이션 로그)
 ├── kb/                                       # OKF v0.3 지식함 골격
 └── scripts/
-    ├── provision_desk.py                     # v1.1.0 형제 작업장(../<slug>-desk) 독립 생성기
+    ├── provision_desk.py                     # v1.2.0 형제 작업장(../<slug>-desk) 독립 생성기 (+ template-origin.json)
     ├── sync_desk.py                          # 듀얼 모드 동기화기 (Factory 미러 / Active OS 링크+Auto-Heal)
     ├── check_desk.py                         # 듀얼 모드 환경 · 링크 · 보안 · OKF v0.3 진단기 (+ --preflight)
     └── hooks/

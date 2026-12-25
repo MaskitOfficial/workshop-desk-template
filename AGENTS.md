@@ -1,4 +1,4 @@
-# AGENTS.md — Personal Agentic Workspace (`workshop-desk-template` v1.1.0 Immutable Factory)
+# AGENTS.md — Personal Agentic Workspace (`workshop-desk-template` v1.2.0 Immutable Factory)
 
 > **불변 템플릿 팩토리 부트스트랩 지침 (Immutable Factory Mode)**
 >
@@ -7,6 +7,7 @@
 >
 > - **원본 불변 보장**: Act 1은 읽기 전용 `uv run --script scripts/check_desk.py --preflight`만 실행하며, 내부에서 `.env` 생성 · `AGENTS.md` 덮어쓰기 · `setup-desk` 삭제를 금지합니다.
 > - **형제 작업장 생성 (`../<slug>-desk`)**: Act 3에서 `uv run --script scripts/provision_desk.py ...`로 독립 Git 작업장(OS 네이티브 링크 + 개인화 `AGENTS.md`/`README.md` + `OKF v0.3` `kb/` + `archive/`)을 생성하고 세션 전환을 안내합니다.
+> - **기존 작업장 업데이트 (`/update-desk`)**: 업데이트 요청 시 [`update-desk`](.agents/skills/update-desk/SKILL.md)로 원샷 자율 업데이트합니다.
 > - *(예외)* `workshop-desk-template` 소스 자체의 점검 · 수정을 명시 지시받은 경우 오리엔테이션 없이 해당 작업을 수행합니다.
 
 ---

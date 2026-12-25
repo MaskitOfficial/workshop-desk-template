@@ -83,7 +83,7 @@ jobs:
           UV_BIN = shutil.which("uv") or "uv"
           GIT_BIN = shutil.which("git") or "git"
           CORE_SKILLS = ("okf-consume", "okf-generate", "okf-garden", "build-harness")
-          FACTORY_SKILLS = tuple(sorted((*CORE_SKILLS, "setup-desk")))
+          FACTORY_SKILLS = tuple(sorted((*CORE_SKILLS, "setup-desk", "update-desk")))
 
 
           def is_ntfs_junction(path: Path) -> bool:
@@ -214,7 +214,7 @@ jobs:
               agents_bytes = len((REPO_ROOT / "AGENTS.md").read_bytes())
               assert agents_bytes <= 4096, f"AGENTS.md exceeds 4096 bytes: {agents_bytes}"
               print(
-                  f"[E2E 1/10 PASS] 0 symlinks (120000), 0 CRLF, 0 __pycache__, 5 Factory skills mirrored, "
+                  f"[E2E 1/10 PASS] 0 symlinks (120000), 0 CRLF, 0 __pycache__, 6 Factory skills mirrored, "
                   f"AGENTS.md={agents_bytes} B <= 4096 B"
               )
 
@@ -264,12 +264,27 @@ jobs:
                   assert minsu_desk.is_dir(), "minsu-desk was not created"
                   assert not (minsu_desk / "LICENSE").exists(), "LICENSE must not be copied to spawned desk"
                   assert not (minsu_desk / ".github").exists(), ".github must not be copied to spawned desk"
+                  assert not (minsu_desk / "CHANGELOG.md").exists(), "CHANGELOG.md must not be copied to spawned desk"
+                  assert not (minsu_desk / ".agents" / "skills" / "update-desk").exists(), (
+                      "update-desk must NOT be copied to spawned desk"
+                  )
                   provisioned_skills = tuple(
                       sorted(p.name for p in (minsu_desk / ".agents" / "skills").iterdir() if p.is_dir())
                   )
                   assert provisioned_skills == tuple(sorted(CORE_SKILLS)), (
                       f"Unexpected provisioned skills: {provisioned_skills}"
                   )
+                  origin_path = minsu_desk / ".agents" / "template-origin.json"
+                  assert origin_path.is_file(), ".agents/template-origin.json missing"
+                  assert b"\r\n" not in origin_path.read_bytes(), "CRLF in .agents/template-origin.json"
+                  origin_data = json.loads(origin_path.read_text(encoding="utf-8"))
+                  expected_commit = run([GIT_BIN, "rev-parse", "--short", "HEAD"], cwd=factory_clone).stdout.strip()
+                  assert origin_data["schema_version"] == 1, origin_data
+                  assert origin_data["template_id"] == "workshop-desk-template", origin_data
+                  assert origin_data["template_version"] == "1.2.0", origin_data
+                  assert origin_data["template_commit"] == expected_commit, (origin_data, expected_commit)
+                  assert origin_data["created_at"] and origin_data["updated_at"], origin_data
+                  assert origin_data["created_at"] == origin_data["updated_at"], origin_data
                   assert (minsu_desk / "archive" / "runs" / ".gitkeep").is_file(), "archive/runs/.gitkeep missing"
                   assert (minsu_desk / "archive" / "logs" / ".gitkeep").is_file(), "archive/logs/.gitkeep missing"
                   assert (minsu_desk / ".okf-garden.yaml").is_file(), ".okf-garden.yaml missing"
@@ -767,6 +782,18 @@ jobs:
                   assert (zip_user_desk / "archive" / "runs" / ".gitkeep").is_file()
                   assert (zip_user_desk / "archive" / "logs" / ".gitkeep").is_file()
                   assert (zip_user_desk / ".okf-garden.yaml").is_file(), ".okf-garden.yaml missing"
+                  assert not (zip_user_desk / ".agents" / "skills" / "update-desk").exists(), (
+                      "update-desk must NOT be copied to zip-spawned desk"
+                  )
+                  zip_origin_path = zip_user_desk / ".agents" / "template-origin.json"
+                  assert zip_origin_path.is_file(), "zip-user-desk .agents/template-origin.json missing"
+                  assert b"\r\n" not in zip_origin_path.read_bytes(), "CRLF in zip-user-desk template-origin.json"
+                  zip_origin = json.loads(zip_origin_path.read_text(encoding="utf-8"))
+                  assert zip_origin["schema_version"] == 1, zip_origin
+                  assert zip_origin["template_id"] == "workshop-desk-template", zip_origin
+                  assert zip_origin["template_version"] == "1.2.0", zip_origin
+                  assert zip_origin["template_commit"] == "zip-release", zip_origin
+                  assert zip_origin["created_at"] and zip_origin["updated_at"], zip_origin
                   for skill_name in CORE_SKILLS:
                       assert (zip_user_desk / ".agents" / "skills" / skill_name / "SKILL.md").is_file()
                   run([UV_BIN, "run", "--script", "scripts/check_desk.py"], cwd=zip_user_desk)

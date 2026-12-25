@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Immutable Factory Spawner for Personal Agentic Workspace (workshop-desk-template v1.1.0).
+"""Immutable Factory Spawner for Personal Agentic Workspace (workshop-desk-template v1.2.0).
 
 Spawns a brand-new sibling workspace (`../<slug>-desk`) from the immutable
 `workshop-desk-template` factory without modifying a single byte inside the
@@ -11,14 +11,16 @@ template directory, using atomic sibling staging & rollback on failure:
 
 1. Copies clean runtime files, Layer 2 `archive/` skeleton, and OKF v0.3 triad +
    `build-harness` skills into a temporary sibling staging directory (excluding
-   `.git/`, `.env`, `setup-desk/`, `.claude/skills/`, `scripts/provision_desk.py`,
-   and template `AGENTS.md` / `README.md`).
+   `.git/`, `.env`, `setup-desk/`, `update-desk/`, `.claude/skills/`,
+   `scripts/provision_desk.py`, `CHANGELOG.md`, and template `AGENTS.md` /
+   `README.md`).
 2. Appends `.claude/skills` and `.claude/skills/` to `.gitignore` while keeping
    `.claude/settings.json` tracked.
 3. Stamps personalized `AGENTS.md` and `README.md` from `setup-desk/seeds/`
    and asserts 0 remaining `<PLACEHOLDER>` tokens.
-4. Writes `CLAUDE.md` (`@AGENTS.md\\n`) for cross-OS Git HEAD resilience and
-   seeds `kb/` in strict `OKF v0.3` format (`0 error(s), 0 warning(s)`).
+4. Writes `CLAUDE.md` (`@AGENTS.md\\n`) for cross-OS Git HEAD resilience,
+   seeds `kb/` in strict `OKF v0.3` format (`0 error(s), 0 warning(s)`), and
+   records `.agents/template-origin.json` metadata.
 5. Initializes a fresh Git repo on `main`, validates `kb/` with
    `validate.py kb --strict --json` inside staging BEFORE promoting via
    `os.replace(staging_dir, target)` (deleting staging on any error for zero
@@ -40,6 +42,9 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
+
+TEMPLATE_ID = "workshop-desk-template"
+TEMPLATE_VERSION = "1.2.0"
 
 DESK_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*-desk$")
 TRACK_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -573,6 +578,35 @@ def seed_okf_kb(
     (kb_root / "log.md").write_text(log_doc, encoding="utf-8", newline="\n")
 
 
+def resolve_template_commit(template_root: Path) -> str:
+    if not (template_root / ".git").exists():
+        return "zip-release"
+    rc, out, _ = run_cmd(["git", "rev-parse", "--short", "HEAD"], template_root)
+    commit = out.strip()
+    if rc == 0 and commit:
+        return commit
+    return "zip-release"
+
+
+def write_template_origin(target: Path, template_root: Path) -> None:
+    now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    origin_data = {
+        "schema_version": 1,
+        "template_id": TEMPLATE_ID,
+        "template_version": TEMPLATE_VERSION,
+        "template_commit": resolve_template_commit(template_root),
+        "created_at": now_utc,
+        "updated_at": now_utc,
+    }
+    origin_path = target / ".agents" / "template-origin.json"
+    origin_path.parent.mkdir(parents=True, exist_ok=True)
+    origin_path.write_text(
+        json.dumps(origin_data, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
 def init_git_repo_and_commit(target: Path, desk_slug: str, owner: str) -> None:
     rc, _, err = run_cmd(["git", "init", "-b", "main"], target)
     if rc != 0:
@@ -777,6 +811,9 @@ def main() -> int:
             track_summary=track_summary,
             iso_date=iso_date,
         )
+
+        # Step 8.5: Write .agents/template-origin.json metadata (UTF-8 LF)
+        write_template_origin(staging_dir, template_root)
 
         # Step 9: Fresh Git init + initial commit inside staging
         init_git_repo_and_commit(staging_dir, desk_slug, owner)
