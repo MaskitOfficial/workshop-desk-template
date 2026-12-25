@@ -25,7 +25,7 @@ Factory integrity & settings lock) without modifying disk or requiring `.env`.
 
 Pre-Commit Mode (`--pre-commit`):
 Inspects staged files and index modes (`120000` symlinks, forbidden files, `GEMINI.md`, `.agents/departments/`,
-secrets, Korean RRN, Factory skill mirror parity OR Active Desk `.claude/skills` & `CLAUDE.md` guard, OKF validation & Rewrite Loss-Check evidence guard on `kb/`).
+secrets, Korean RRN, Factory skill mirror parity OR Active Desk `.claude/skills` & `CLAUDE.md` guard, OKF validation, 2-tier `kb/log.md` entry length guard & Rewrite Loss-Check evidence guard on `kb/`).
 """
 
 from __future__ import annotations
@@ -121,6 +121,12 @@ TOKEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 KOREAN_RRN_RE = re.compile(r"\b\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])-[1-4]\d{6}\b")
+
+LOG_ENTRY_RE = re.compile(r"^\s*[-*]\s+(.*)$")
+MD_LINK_URL_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+BARE_URL_RE = re.compile(r"https?://\S+")
+LOG_WARN_VISIBLE_CHARS = 120
+LOG_BLOCK_VISIBLE_CHARS = 200
 
 RUNTIME_HINTS = {
     "windows": {
@@ -944,6 +950,58 @@ def check_okf_loss_staged(desk_root: Path) -> dict[str, Any]:
     }
 
 
+def check_okf_log_staged(desk_root: Path) -> dict[str, Any]:
+    rc, out_bytes, err = run_cmd_bytes(
+        ["git", "-c", "core.quotepath=false", "diff", "--cached", "-U0", "--", "kb/log.md"],
+        cwd=desk_root,
+    )
+    if rc != 0:
+        return {
+            "status": "FAIL",
+            "warnings": [],
+            "blocks": [f"[OKF LOG GUARD BLOCKED] git diff --cached failed for kb/log.md: {err.strip()}"],
+            "detail": f"git diff --cached failed (exit {rc})",
+        }
+
+    diff_text = out_bytes.decode("utf-8", errors="replace")
+    warnings: list[str] = []
+    blocks: list[str] = []
+
+    for raw in diff_text.splitlines():
+        if not raw.startswith("+") or raw.startswith("+++"):
+            continue
+        m = LOG_ENTRY_RE.match(raw[1:])
+        if not m:
+            continue
+        s = MD_LINK_URL_RE.sub(r"\1", m.group(1))
+        s = BARE_URL_RE.sub("", s)
+        visible_text = " ".join(s.split())
+        vis = len(visible_text)
+        if vis > LOG_BLOCK_VISIBLE_CHARS:
+            preview = visible_text[:80]
+            blocks.append(
+                f"[OKF LOG GUARD BLOCKED] Added kb/log.md entry is {vis} visible chars "
+                f"(>200, target <=120): {preview}..."
+            )
+        elif vis > LOG_WARN_VISIBLE_CHARS:
+            preview = visible_text[:80]
+            warnings.append(
+                f"[OKF LOG GUARD WARN] Added kb/log.md entry is {vis} visible chars "
+                f"(target <=120, block >200): {preview}..."
+            )
+
+    status = "FAIL" if blocks else ("WARN" if warnings else "PASS")
+    return {
+        "status": status,
+        "warnings": warnings,
+        "blocks": blocks,
+        "detail": (
+            f"OKF log guard (staged): {len(blocks)} blocked (>200), "
+            f"{len(warnings)} warning(s) (121-200)"
+        ),
+    }
+
+
 def check_factory_assets(desk_root: Path) -> dict[str, Any]:
     if not is_factory_mode(desk_root):
         return {"status": "PASS", "mode": "active-desk", "issues": []}
@@ -1009,12 +1067,14 @@ def run_preflight_checks(desk_root: Path, effective_os: str, simulate_path: str 
 def run_pre_commit_checks(desk_root: Path) -> dict[str, Any]:
     factory = is_factory_mode(desk_root)
     issues: list[str] = []
+    warnings: list[str] = []
 
     rc_raw, out_raw, err_raw = run_cmd(["git", "diff", "--cached", "--raw"], cwd=desk_root)
     if rc_raw != 0:
         return {
             "status": "FAIL",
             "overall_pass": False,
+            "warnings": [],
             "issues": [f"git diff --cached --raw failed: {err_raw.strip()}"],
         }
 
@@ -1034,6 +1094,7 @@ def run_pre_commit_checks(desk_root: Path) -> dict[str, Any]:
         return {
             "status": "FAIL",
             "overall_pass": False,
+            "warnings": [],
             "issues": [f"git diff --cached --no-renames -z --name-only failed: {err_all.strip()}"],
         }
     all_staged = [
@@ -1050,6 +1111,7 @@ def run_pre_commit_checks(desk_root: Path) -> dict[str, Any]:
         return {
             "status": "FAIL",
             "overall_pass": False,
+            "warnings": [],
             "issues": [
                 f"git diff --cached --no-renames -z --name-only --diff-filter=ACMR failed: {err_acmr.strip()}"
             ],
@@ -1134,12 +1196,18 @@ def run_pre_commit_checks(desk_root: Path) -> dict[str, Any]:
                     f"lost_anchors={viol.get('unaccounted_anchor_count')}): {viol.get('reason')}"
                 )
 
+        if "kb/log.md" in all_staged:
+            log_r = check_okf_log_staged(desk_root)
+            warnings.extend(log_r.get("warnings", []))
+            issues.extend(log_r.get("blocks", []))
+
     return {
         "mode": "pre-commit",
         "workspace_mode": "factory" if factory else "active-desk",
         "staged_files_checked": len(acmr_staged),
         "overall_pass": len(issues) == 0,
         "status": "PASS" if not issues else "FAIL",
+        "warnings": warnings,
         "issues": issues,
     }
 
@@ -1278,6 +1346,8 @@ def main() -> int:
                 print("[FAIL] pre-commit guard blocked this commit:", file=sys.stderr)
                 for issue in result["issues"]:
                     print(f"  - {issue}", file=sys.stderr)
+            for warn in result.get("warnings", []):
+                print(warn, file=sys.stderr)
         return 0 if result["overall_pass"] else 1
 
     if args.preflight:

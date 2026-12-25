@@ -35,11 +35,17 @@
 ### 2.3 `03 · 조사 · 지식화 (Research & Knowledge)`
 - 주요 수치 · 규정 · 계약 조건 · 시장 사실은 반드시 **출처 원문(`문서명 · 쪽수 · 조항 · URL`)**을 대조해 표기하고, 확인되지 않은 내용은 추정으로 채우지 않습니다.
 - 업무 대화가 시작되면 먼저 [`okf-consume`](.agents/skills/okf-consume/SKILL.md)(`scan.py`)로 `kb/`의 기존 맥락과 신뢰도 · 신선도를 조회합니다 (`deprecated` 기본 제외, `superseded_by` 추적, 과거 이력은 `git log` 조회).
-- 재사용 가치가 있는 현황 · 의사결정 · 리서치 · 트랙 문맥은 [`okf-generate`](.agents/skills/okf-generate/SKILL.md) 규약(`OKF v0.3`)에 따라 `kb/` 4대 정규 폴더에 축적합니다:
+- **선(先) 반영 · 후(後) 보고 (`Act First, Report Concisely`) — `kb/` 지식화 3단 경계 (`Auto` / `Suggest` / `Skip`)**:
+  - **`Auto` (묻지 않고 즉시 반영)**: 확정된 업무 현황 · 의사결정 · 완결된 분석/조사 결과 · 팀/외부 공유가 끝난 산출물은 사용자에게 기록 여부를 되묻지 않고 즉시 [`okf-generate`](.agents/skills/okf-generate/SKILL.md) 규약(`OKF v0.3`)으로 `kb/`에 반영 · 로컬 커밋한 뒤, 응답 끝에 반영 결과를 간결히 보고합니다 (`okf-generate` 스킬의 수동 요청 문구보다 본 원칙이 우선합니다).
+  - **`Suggest` (보류 후 1줄 제안)**: 미확정 브레인스토밍 · 중간 탐색 메모 · 아직 공유 전인 `exports/` 초안은 자동 기록을 보류하고, 응답 끝 1줄로만 `kb/` 반영 여부를 제안합니다.
+  - **`Skip` (기록 생략)**: 단순 개념 질의 · 가벼운 조회 · 일회성 실행 영수증(`archive/runs/` 보관 대상)은 `kb/`에 기록하지 않습니다.
+- **멀티턴 전환 규칙**: 단순 질문이나 탐색으로 시작한 대화라도 중간 턴에서 의사결정 확정 · 조사 완결 · 산출물 공유 완료 등 `Auto` 조건을 충족했다면, 해당 턴의 마무리 단계에 `kb/` 반영과 로컬 커밋을 자동으로 포함합니다.
+- **기록 무게 분리 (`kb/` 4대 정규 폴더 배치 기준)**: 당일 운영 메모나 소규모 사실은 `kb/tracking/YYYY-MM-DD-work-tracking.md` 또는 기존 트랙(`kb/tracks/[슬러그]/`)에 경량 흡수하고, 장기 재사용 정본만 `kb/references/` · `kb/decisions/`에 새 문서로 신설합니다:
   - `kb/tracking/` (`type: Tracking`): 일자별 불변 업무 스냅샷 (`YYYY-MM-DD-work-tracking.md`)
   - `kb/tracks/` (`type: Track`): 핵심 업무 · 프로젝트 트랙별 폴더 (`kb/tracks/[슬러그]/index.md` + `overview.md`)
   - `kb/decisions/` (`type: Decision`): 업무 기준 · 전략 · 운영 의사결정 기록 (번복 시 `status: deprecated` + `superseded_by`)
   - `kb/references/` (`type: Reference`): 출처가 검증된 리서치 · 규정 · 기준표 아카이브
+- **Claude Code `MEMORY.md` 이중 저장 방지**: Claude Code 사용 시 재사용 업무 지식 · 결정 · 기준은 외부 `MEMORY.md`로 분산 저장하지 않고, 모든 에이전트가 공유하는 단일 정본 `./kb/`로 일원화합니다.
 - **Layer 2 데스크 프로파일 (`Evidence` vs. `Synthesis` · 선분리 후압축 · `archive/` 경계)**:
   - **`evidence` 원천 문서 불변 보호**: `kb/tracking/` 일자 스냅샷 · 녹취 · 감사 등 1차 원천(`evidence`, 또는 `x-garden-mutability: evidence` 표기 문서)은 요약 압축이나 무단 본문 삭제를 금지합니다.
   - **`synthesis` 허브 선분리 후압축 (`Extract-Before-Compress`)**: `kb/tracks/[슬러그]/overview.md`만 미보존 원천 기록을 연결된 세부 노트(Spoke)나 `archive/`에 먼저 분리한 뒤, 상단 날짜 패치(`>`) 적층 없이 고정 **5-섹션**(`Current Status` · `Canonical Links & Metrics` · `Active Workstreams` · `Key Decisions` · `Next Actions`)을 최신 사실 기준으로 덮어써 유지합니다. 대규모 재작성 시 세부 노트로 `Extract`를 기본값으로 적용하고 삭제 전 3줄 일상어 확인을 거칩니다.
