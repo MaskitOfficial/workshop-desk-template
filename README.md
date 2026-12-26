@@ -37,7 +37,26 @@
 
 ## 2. 5분 시작하기 (Quickstart: Windows 10/11 & macOS)
 
-### Step 1. 4대 도구 설치 및 버전 확인 (`git` · `uv` · `node` · `pnpm`)
+### 방법 A: 비개발자 원샷 시작 — 에이전트에게 전부 맡기기 (추천)
+
+- **사전 준비**: `OneDrive` · `iCloud` · `Dropbox` 밖의 빈 로컬 폴더(예: `~/workspace` 또는 `C:\work`)를 만들어 에이전트(`Claude Code` · `Antigravity` · `Codex`)에서 여세요.
+- **현실 관문 안내**: 도구 미설치 시 OS 확인 팝업(macOS `xcode-select`/비밀번호, Windows UAC)이나 상위 폴더 접근 승인 팝업이 뜨면 1회 확인 · 허용만 클릭하면 됩니다(공개 저장소라 GitHub 로그인 불필요).
+- **복붙용 초기화 프롬프트**: 에이전트 채팅창에 아래 문장을 그대로 복사해 붙여넣으세요.
+
+```text
+나는 비개발자라서 터미널 명령어를 직접 치기 어려워. 현재 열려 있는 이 폴더 안에서 아래 순서대로 초기 설정을 대신 진행해 줘.
+1. 내 PC 운영체제(macOS/Windows)와 현재 폴더가 OneDrive/iCloud/Dropbox 동기화 경로 밖의 안전한 로컬 경로인지 확인해 줘.
+2. git, uv, node, pnpm 설치 여부를 확인하고, 없는 도구가 있다면 공식 비관리자 방법으로 설치한 뒤 셸을 다시 열지 않아도 바로 실행되도록 절대 경로나 PATH를 확인해 줘(관리자 팝업이나 확인이 꼭 필요할 때만 멈춰서 내게 알려줘).
+3. https://github.com/MaskitOfficial/workshop-desk-template 를 현재 폴더의 workshop-desk-template 하위 폴더로 git clone 해 줘.
+4. 다운로드된 workshop-desk-template/.agents/skills/setup-desk/SKILL.md를 읽고 Act 1 읽기 전용 사전 진단(--preflight)을 실행해 줘. 단, 내 개인 작업장(../<이름>-desk 등)은 임의로 생성하지 말고, 이름·직무·핵심 반복 업무를 나에게 물으면서 대화를 시작해 줘.
+개발 용어는 최대한 피하고 쉬운 한국어로 진행해 줘.
+```
+
+> 작업장 생성이 끝나면 템플릿 세션을 닫고 새로 만들어진 `<name>-desk` 폴더를 열어 실무를 시작하세요 (전환 방법은 아래 `Step 4` 참고).
+
+### 방법 B: 직접 명령어 입력해서 시작하기
+
+#### Step 1. 4대 도구 설치 및 버전 확인 (`git` · `uv` · `node` · `pnpm`)
 
 세이브포인트(`git`), Python 스크립트 실행(`uv`), 웹 도구 · 스킬 설치(`node`, `pnpm`)에 필요한 4가지 도구를 설치합니다.
 
@@ -65,7 +84,7 @@ brew install git uv node pnpm
 git --version && uv --version && node --version && pnpm --version
 ```
 
-### Step 2. 로컬 전용 폴더에 내려받기 (`git clone` · `Use this template` · `Download ZIP` 모두 지원)
+#### Step 2. 로컬 전용 폴더에 내려받기 (`git clone` · `Use this template` · `Download ZIP` 모두 지원)
 
 > **[중요] OneDrive · iCloud Drive · Dropbox · Google Drive 동기화 폴더 안에 두지 마세요.**
 > 클라우드 동기화 폴더 안에서 Git 저장소와 작업 파일을 쓰면 `.git` 파일 잠금 충돌, 실행 지연, 로컬 민감 파일의 의도치 않은 클라우드 업로드 위험이 발생합니다.
@@ -74,7 +93,7 @@ git --version && uv --version && node --version && pnpm --version
 - **Windows 10/11**: `C:\workspace\workshop-desk-template` *(이후 옆 폴더 `C:\workspace\<name>-desk` 자동 생성)*
 - **macOS**: `~/workspace/workshop-desk-template` *(이후 옆 폴더 `~/workspace/<name>-desk` 자동 생성)*
 
-- **방법 A (`git clone` 권장)**:
+- **방식 1 (`git clone` 권장)**:
   ```bash
   # Windows (PowerShell): mkdir C:\workspace -Force; cd C:\workspace
   # macOS (Terminal):     mkdir -p ~/workspace && cd ~/workspace
@@ -82,10 +101,10 @@ git --version && uv --version && node --version && pnpm --version
   git clone https://github.com/MaskitOfficial/workshop-desk-template.git
   cd workshop-desk-template
   ```
-- **방법 B (`Use this template`)**: GitHub 저장소 상단의 **"Use this template"** 버튼으로 내 계정에 복제한 뒤 위 로컬 전용 경로에 `git clone`합니다.
-- **방법 C (`Download ZIP`)**: GitHub **"Code → Download ZIP"**으로 내려받아 위 로컬 전용 경로에 압축을 풉니다 (심볼릭 링크 `0`건이며 `.git/` 폴더가 없어도 사전 진단과 `../<name>-desk` 생성을 그대로 지원합니다).
+- **방식 2 (`Use this template`)**: GitHub 저장소 상단의 **"Use this template"** 버튼으로 내 계정에 복제한 뒤 위 로컬 전용 경로에 `git clone`합니다.
+- **방식 3 (`Download ZIP`)**: GitHub **"Code → Download ZIP"**으로 내려받아 위 로컬 전용 경로에 압축을 풉니다 (심볼릭 링크 `0`건이며 `.git/` 폴더가 없어도 사전 진단과 `../<name>-desk` 생성을 그대로 지원합니다).
 
-### Step 3. 에이전트 열고 첫 인사하기 → `../<name>-desk` 자동 생성
+#### Step 3. 에이전트 열고 첫 인사하기 → `../<name>-desk` 자동 생성
 
 `workshop-desk-template` 폴더에서 선호하는 에이전트를 실행합니다:
 
@@ -125,7 +144,7 @@ uv run --script scripts/provision_desk.py \
   --track-summary "다중 거래처 정산 내역 병합 및 행 수·합계 금액 0원 차액 자동 검산 트랙."
 ```
 
-### Step 4. 세션 전환 — 템플릿 창을 닫고 `../<name>-desk` 새로 열기
+#### Step 4. 세션 전환 — 템플릿 창을 닫고 `../<name>-desk` 새로 열기
 
 > **[필수] 생성이 끝나면 `workshop-desk-template` 세션(창)을 닫고, 새로 만들어진 `../<name>-desk` 폴더에서 새 에이전트 세션을 열어 실무를 시작하세요.**
 
@@ -250,7 +269,20 @@ uv run --script scripts/check_desk.py
 
 ### 기존 작업장 업데이트 (3단계)
 
-이미 생성해 사용 중인 `../<이름>-desk`에 최신 템플릿 개선 사항을 반영하려면 별도 업그레이드 스크립트 없이 아래 3단계로 진행합니다 (`kb/` · `archive/` · `.env` · 커스텀 규칙/스킬 100% 보존):
+이미 생성해 사용 중인 `../<이름>-desk`에 최신 템플릿 개선 사항을 반영하려면 별도 업그레이드 스크립트 없이 진행할 수 있습니다 (`kb/` · `archive/` · `.env` · 커스텀 규칙/스킬 100% 보존):
+
+#### 비개발자 원샷 업데이트 프롬프트 (복붙 1번)
+
+상위 폴더 또는 기존 작업장 폴더에서 에이전트를 열어 아래 문장을 그대로 붙여넣으세요 — 상위 폴더 접근 승인 팝업이 뜨면 1회 허용만 클릭하면 됩니다.
+
+```text
+내 개인 작업장을 최신 버전으로 업데이트해 줘. 터미널 명령어는 네가 대신 실행해 줘.
+1. 현재 폴더(또는 바로 옆 폴더)의 workshop-desk-template 폴더에서 git pull로 최신 버전을 받아 줘(없거나 지웠다면 내 작업장 폴더 바로 옆에 https://github.com/MaskitOfficial/workshop-desk-template 를 새로 clone해 줘).
+2. 최신화된 workshop-desk-template/.agents/skills/update-desk/SKILL.md와 CHANGELOG.md를 읽고, 내 기존 작업장 폴더를 찾아 사전 백업 -> 개선점 자동 반영 -> 안전 검증 -> 로컬 커밋까지 중간에 묻지 말고 한 번에 끝내 줘.
+3. 기존 kb/, archive/, .env, playground/, 내가 추가한 규칙과 스킬은 절대 건드리지 말고, 끝나면 무엇이 바뀌었는지와 되돌리기 방법만 쉬운 한국어 3~5줄로 알려줘.
+```
+
+#### 직접 진행하기 (3단계)
 
 1. **`workshop-desk-template` 최신화**: 템플릿 폴더에서 `git pull`을 실행하거나 GitHub에서 새 ZIP을 내려받아 압축을 풉니다.
 2. **템플릿 폴더에서 에이전트 열기**: `workshop-desk-template` 폴더에서 `claude`, `agy .`, 또는 `codex --add-dir ..`(상위 폴더 쓰기 허용)로 세션을 엽니다.
