@@ -4,6 +4,16 @@
 
 > 공개 실무 교본 『AI에게 일 맡기는 법』 (5부 16챕터 오픈 실무 웹 핸드북): **https://ax.maskit.co.kr/handbook/**
 
+## 목차
+
+1. [이 작업장으로 무엇을 할 수 있나요?](#1-이-작업장으로-무엇을-할-수-있나요) — 5가지 실무와 6개 직무 지도
+2. [**5분 시작하기**](#2-5분-시작하기) — 처음 시작하시는 분 (비개발자 복붙 1번)
+3. [**기존 작업장 업데이트**](#3-기존-작업장-업데이트) — 이미 작업장을 쓰고 계신 분 (복붙 1번)
+4. [첫날 바로 따라 해보는 실전 요청 5선](#4-첫날-바로-따라-해보는-실전-요청-5선)
+5. [내 작업장 이해하기와 확장 로드맵](#5-내-작업장-이해하기와-확장-로드맵) — 폴더, 지식함, 보안, 다른 PC 동기화
+6. [자주 묻는 질문 (FAQ)](#6-자주-묻는-질문-faq)
+7. [기술 참고 및 라이선스](#7-기술-참고-및-라이선스)
+
 ---
 
 ## 1. 이 작업장으로 무엇을 할 수 있나요?
@@ -35,9 +45,11 @@
 
 ---
 
-## 2. 5분 시작하기 (Quickstart: Windows 10/11 & macOS)
+## 2. 5분 시작하기
 
-### 방법 A: 비개발자 원샷 시작 — 에이전트에게 전부 맡기기 (추천)
+### 1단계: 내 작업장 만들기
+
+#### 방법 A: 비개발자 원샷 시작 — 에이전트에게 전부 맡기기 (추천)
 
 - **사전 준비**: `OneDrive` · `iCloud` · `Dropbox` 밖의 빈 로컬 폴더(예: `~/workspace` 또는 `C:\work`)를 만들어 에이전트(`Claude Code` · `Antigravity` · `Codex`)에서 여세요.
 - **현실 관문 안내**: 도구 미설치 시 OS 확인 팝업(macOS `xcode-select`/비밀번호, Windows UAC)이나 상위 폴더 접근 승인 팝업이 뜨면 1회 확인 · 허용만 클릭하면 됩니다(공개 저장소라 GitHub 로그인 불필요).
@@ -52,9 +64,7 @@
 개발 용어는 최대한 피하고 쉬운 한국어로 진행해 줘.
 ```
 
-> 작업장 생성이 끝나면 템플릿 세션을 닫고 새로 만들어진 `<name>-desk` 폴더를 열어 실무를 시작하세요 (전환 방법은 아래 `Step 4` 참고).
-
-### 방법 B: 직접 명령어 입력해서 시작하기
+<details><summary><strong>방법 B: 직접 명령어 입력해서 시작하기 (Step 1~3 · 개발자/수동 설치)</strong></summary>
 
 #### Step 1. 4대 도구 설치 및 버전 확인 (`git` · `uv` · `node` · `pnpm`)
 
@@ -144,24 +154,60 @@ uv run --script scripts/provision_desk.py \
   --track-summary "다중 거래처 정산 내역 병합 및 행 수·합계 금액 0원 차액 자동 검산 트랙."
 ```
 
-#### Step 4. 세션 전환 — 템플릿 창을 닫고 `../<name>-desk` 새로 열기
+</details>
 
-> **[필수] 생성이 끝나면 `workshop-desk-template` 세션(창)을 닫고, 새로 만들어진 `../<name>-desk` 폴더에서 새 에이전트 세션을 열어 실무를 시작하세요.**
+### 2단계: 새 작업장(`../<name>-desk`)으로 창 전환
 
-```bash
-# macOS (Terminal)
-cd ../<name>-desk && claude   # 또는: agy ../<name>-desk / codex / code ../<name>-desk
+> **[필수] 방법 A · B 어느 쪽으로 만들었든 생성이 끝나면 `workshop-desk-template` 세션(창)을 닫고, 새로 만들어진 `../<name>-desk` 폴더에서 새 에이전트 세션을 열어 실무를 시작하세요.**
 
-# Windows (PowerShell)
-cd ..\<name>-desk; claude     # 또는: agy ..\<name>-desk / codex / code ..\<name>-desk
-```
+- **GUI 앱 전환 (추천)**: VS Code 또는 Antigravity 앱 상단 메뉴 `File -> Open Folder...` (`파일 -> 폴더 열기`)에서 새로 생성된 `<name>-desk` 폴더를 선택합니다.
+- **터미널 전환**:
+  ```bash
+  # macOS (Terminal)
+  cd ../<name>-desk && claude   # 또는: agy ../<name>-desk / codex / code ../<name>-desk
 
-- **GUI 전환 안내**: VS Code 또는 Antigravity 앱 상단 메뉴 `File → Open Folder...` (`파일 → 폴더 열기`)에서 새로 생성된 `<name>-desk` 폴더를 선택합니다.
+  # Windows (PowerShell)
+  cd ..\<name>-desk; claude     # 또는: agy ..\<name>-desk / codex / code ..\<name>-desk
+  ```
 - **Codex 참고**: 새 작업장 `../<name>-desk`로 이동한 뒤에는 `--add-dir ..` 없이 일반 `codex` 명령으로 실행합니다.
 
 ---
 
-## 3. 첫날 바로 따라 해보는 실전 요청 5선 (Day-1 Prompts)
+## 3. 기존 작업장 업데이트
+
+이미 생성해 사용 중인 `../<이름>-desk`에 최신 템플릿 개선 사항을 반영할 때 사용합니다. 기존 `kb/` · `archive/` · `.env` · `playground/` · 커스텀 규칙과 스킬은 0바이트 보존(변경 0건)하며, 수정 전 자동 백업 태그(`pre-upgrade-*`)를 먼저 만들어 언제든 1초 만에 되돌릴 수 있습니다.
+
+### 비개발자 원샷 업데이트 프롬프트 (복붙 1번 · 추천)
+
+상위 폴더 또는 기존 작업장 폴더에서 에이전트를 열어 아래 문장을 그대로 붙여넣으세요 — 상위 폴더 접근 승인 팝업이 뜨면 1회 허용만 클릭하면 됩니다.
+
+```text
+내 개인 작업장을 최신 버전으로 업데이트해 줘. 터미널 명령어는 네가 대신 실행해 줘.
+1. 현재 폴더(또는 바로 옆 폴더)의 workshop-desk-template 폴더에서 git pull로 최신 버전을 받아 줘(없거나 지웠다면 내 작업장 폴더 바로 옆에 https://github.com/MaskitOfficial/workshop-desk-template 를 새로 clone해 줘).
+2. 최신화된 workshop-desk-template/.agents/skills/update-desk/SKILL.md와 CHANGELOG.md를 읽고, 내 기존 작업장 폴더를 찾아 사전 백업 -> 개선점 자동 반영 -> 안전 검증 -> 로컬 커밋까지 중간에 묻지 말고 한 번에 끝내 줘.
+3. 기존 kb/, archive/, .env, playground/, 내가 추가한 규칙과 스킬은 절대 건드리지 말고, 끝나면 무엇이 바뀌었는지와 되돌리기 방법만 쉬운 한국어 3~5줄로 알려줘.
+```
+
+<details><summary><strong>직접 진행하기 (3단계) & 1초 되돌리기 명령</strong></summary>
+
+1. **`workshop-desk-template` 최신화**: 템플릿 폴더에서 `git pull`을 실행하거나 GitHub에서 새 ZIP을 내려받아 압축을 풉니다.
+2. **템플릿 폴더에서 에이전트 열기**: `workshop-desk-template` 폴더에서 `claude`, `agy .`, 또는 `codex --add-dir ..`(상위 폴더 쓰기 허용)로 세션을 엽니다.
+3. **한 줄로 원샷 업데이트 요청**: 아래 문장을 보내면 사전 백업 태그 생성, 변경 이식, 검증, 로컬 커밋까지 자동으로 완결합니다.
+   ```text
+   내 ../<이름>-desk를 최신 버전으로 업데이트해 줘.
+   ```
+- **1초 되돌리기**: 업데이트 결과가 마음에 들지 않으면 대상 작업장에서 직전 백업 태그로 즉시 복구할 수 있습니다:
+  ```bash
+  cd ../<이름>-desk
+  git reset --hard pre-upgrade-YYYYMMDD-HHMMSS
+  uv run --script scripts/sync_desk.py --heal-links
+  ```
+
+</details>
+
+---
+
+## 4. 첫날 바로 따라 해보는 실전 요청 5선
 
 새 작업장 `../<name>-desk`를 열었다면 아래 5가지 프롬프트 중 내 업무와 가장 가까운 것부터 복사해 바로 시도해 보세요.
 
@@ -203,7 +249,7 @@ cd ..\<name>-desk; claude     # 또는: agy ..\<name>-desk / codex / code ..\<na
 
 ---
 
-## 4. 내 작업장 쉽게 이해하기 (폴더 · 지식 · 보안 · 선택형 도구 연결)
+## 5. 내 작업장 이해하기와 확장 로드맵
 
 ### 왜 폴더가 2개 생기나요?
 
@@ -215,7 +261,7 @@ workspace/
 
 - **`workshop-desk-template` (원본 템플릿)**: 새 작업장을 찍어내는 깨끗한 원본 틀입니다. 셋업 과정에서 한 줄도 수정되지 않으며, 나중에 새 작업장이 더 필요하거나 최신 템플릿을 받을 때만 사용합니다.
 - **`../<name>-desk` (내 작업장)**: 내 이름 · 직무 · 업무 규칙 · 지식함이 들어가는 독립 폴더입니다. 원본 템플릿과 완전히 분리된 새 Git 저장소로 만들어지므로 내 자료가 원본에 섞일 걱정이 없습니다.
-- *(OS 링크와 Git 설정의 세부 동작 원리는 아래 `7. 기술 참고`에서 확인할 수 있습니다.)*
+- *(OS 링크와 Git 설정의 세부 동작 원리는 아래 `7. 기술 참고 및 라이선스`에서 확인할 수 있습니다.)*
 
 ### 4대 영구 폴더 자산 & 지식함 핵심 원칙
 
@@ -226,9 +272,10 @@ workspace/
 | **03** | **업무 지식함 & 아카이브** | `kb/`, `archive/` | 출처 · 신뢰도 · 목차(`index.md`) · 변경 이력(`log.md`)이 누적되는 장기 기억과 실행 기록 보관함(`archive/{runs,logs}/`) |
 | **04** | **실습 · 원본 · 출고 공간** | `playground/`, `imports/`, `exports/` | 단일 HTML 도구 실험(`playground/`), 읽기 전용 원본 보관(`imports/`), 최종 리포트 출고(`exports/`) |
 
-지식함(`kb/`) 문서는 성격에 따라 두 가지 원칙으로 관리해 기록 유실을 막습니다:
+지식함(`kb/`) 문서는 성격에 따라 아래 원칙으로 관리해 기록 유실과 파편화를 막습니다:
 - **`evidence` (불변 원천)**: `kb/tracking/` 일자별 스냅샷 · 회의록 · 감사 기록 같은 1차 원천 문서는 임의로 요약 · 압축하거나 본문을 삭제하지 않고 원문 그대로 보존합니다 (`pre-commit`이 무단 삭제를 자동 차단).
 - **`synthesis` (5-섹션 허브)**: `kb/tracks/<슬러그>/overview.md` 같은 현황 요약 허브만 미보존 원천을 세부 노트나 `archive/`에 먼저 분리한 뒤, 고정 5개 섹션(`Current Status` · `Canonical Links & Metrics` · `Active Workstreams` · `Key Decisions` · `Next Actions`)을 최신 사실 기준으로 깔끔하게 덮어씁니다.
+- **자율 반영 3단 경계 (`Act First`) & `MEMORY.md` 이중 저장 방지**: 확정된 현황 · 의사결정 · 완료된 결과는 되묻지 않고 `kb/`에 즉시 반영(`Act First`)하고, 미확정 논의 · 초안은 응답 끝에 반영을 제안하며, 단순 질의는 기록에서 제외합니다(미확정 안건도 대화 중 최종 확정되면 즉시 반영 대상으로 전환). 또한 재사용 업무 지식은 `kb/`로 일원화해 Claude Code 내부 `MEMORY.md`에 분산 · 중복 저장하지 않습니다.
 
 ### 안심하고 쓰는 보안 이중 잠금
 
@@ -244,10 +291,6 @@ API 키나 민감한 원본 자료가 실수로 에이전트 대화나 Git 저�
 - 추후 Notion · Slack · Brave Search 등 외부 도구 연결이 필요해지면 두 가지 방법 중 편한 방식을 선택하세요:
   - **3대 에이전트 공통 토큰 연동**: 내 작업장(`../<name>-desk`)의 로컬 `.env` 파일에 사람이 직접 토큰을 입력한 뒤 `uv run --script scripts/sync_desk.py`를 실행하면 `.agents/mcp_config.json`, `.mcp.json`, `.codex/config.toml`이 자동 생성됩니다 (모두 Git 제외).
   - **Claude Code 원격 OAuth 연동**: 별도 토큰 발급 없이 `claude mcp add` 명령으로 원격 MCP 서버에 브라우저 OAuth 로그인으로 바로 연결할 수도 있습니다.
-
----
-
-## 5. 다른 PC에서 이어 쓰기 · 업데이트 & 3단계 성장 로드맵
 
 ### 노트북 ↔ 사무실 PC 동기화 (Private GitHub)
 
@@ -267,36 +310,6 @@ uv run --script scripts/check_desk.py
 
 - `.git/hooks/pre-push` 훅은 실수로 `workshop-desk-template` 원본 저장소에 푸시하는 것만 막아 주며, 본인 전용 Private 저장소 푸시는 정상 허용합니다.
 
-### 기존 작업장 업데이트 (3단계)
-
-이미 생성해 사용 중인 `../<이름>-desk`에 최신 템플릿 개선 사항을 반영하려면 별도 업그레이드 스크립트 없이 진행할 수 있습니다 (`kb/` · `archive/` · `.env` · 커스텀 규칙/스킬 100% 보존):
-
-#### 비개발자 원샷 업데이트 프롬프트 (복붙 1번)
-
-상위 폴더 또는 기존 작업장 폴더에서 에이전트를 열어 아래 문장을 그대로 붙여넣으세요 — 상위 폴더 접근 승인 팝업이 뜨면 1회 허용만 클릭하면 됩니다.
-
-```text
-내 개인 작업장을 최신 버전으로 업데이트해 줘. 터미널 명령어는 네가 대신 실행해 줘.
-1. 현재 폴더(또는 바로 옆 폴더)의 workshop-desk-template 폴더에서 git pull로 최신 버전을 받아 줘(없거나 지웠다면 내 작업장 폴더 바로 옆에 https://github.com/MaskitOfficial/workshop-desk-template 를 새로 clone해 줘).
-2. 최신화된 workshop-desk-template/.agents/skills/update-desk/SKILL.md와 CHANGELOG.md를 읽고, 내 기존 작업장 폴더를 찾아 사전 백업 -> 개선점 자동 반영 -> 안전 검증 -> 로컬 커밋까지 중간에 묻지 말고 한 번에 끝내 줘.
-3. 기존 kb/, archive/, .env, playground/, 내가 추가한 규칙과 스킬은 절대 건드리지 말고, 끝나면 무엇이 바뀌었는지와 되돌리기 방법만 쉬운 한국어 3~5줄로 알려줘.
-```
-
-#### 직접 진행하기 (3단계)
-
-1. **`workshop-desk-template` 최신화**: 템플릿 폴더에서 `git pull`을 실행하거나 GitHub에서 새 ZIP을 내려받아 압축을 풉니다.
-2. **템플릿 폴더에서 에이전트 열기**: `workshop-desk-template` 폴더에서 `claude`, `agy .`, 또는 `codex --add-dir ..`(상위 폴더 쓰기 허용)로 세션을 엽니다.
-3. **한 줄로 원샷 업데이트 요청**: 아래 문장을 보내면 사전 백업 태그 생성, 변경 이식, 검증, 로컬 커밋까지 자동으로 완결합니다.
-   ```text
-   내 ../<이름>-desk를 최신 버전으로 업데이트해 줘.
-   ```
-- **1초 되돌리기**: 업데이트 결과가 마음에 들지 않으면 대상 작업장에서 직전 백업 태그로 즉시 복구할 수 있습니다:
-  ```bash
-  cd ../<이름>-desk
-  git reset --hard pre-upgrade-YYYYMMDD-HHMMSS
-  uv run --script scripts/sync_desk.py --heal-links
-  ```
-
 ### 3단계 실무 성장 로드맵
 
 - **`STAGE 01 · 개인 Agentic Workspace 자립`** *(현재 템플릿)*:
@@ -311,7 +324,7 @@ uv run --script scripts/check_desk.py
 
 ---
 
-## 6. 자주 묻는 질문 & 트러블슈팅 (FAQ)
+## 6. 자주 묻는 질문 (FAQ)
 
 **Q1. OneDrive · iCloud · Dropbox · Google Drive 폴더 안에 작업장을 두면 왜 안 되나요?**
 클라우드 동기화 프로그램이 `.git` 내부 파일을 실시간으로 잠가 커밋 충돌과 심한 지연을 유발하고, 로컬에만 있어야 할 `.env`나 `imports/` 원본 자료가 의도치 않게 클라우드에 올라갈 수 있습니다. `C:\workspace` 또는 `~/workspace` 같은 로컬 전용 경로를 사용하세요.
@@ -330,6 +343,7 @@ Codex CLI의 기본 쓰기 샌드박스(`workspace-write`)는 현재 열린 폴�
 - **비밀키 / `.env` 값 / 주민등록번호 감지**: 해당 문자열이나 파일을 제거한 뒤 다시 `git add`하세요.
 - **`kb/` OKF 검증 오류**: `uv run --script .agents/skills/okf-generate/scripts/validate.py kb --strict`로 누락된 `index.md` 항목이나 메타데이터를 확인해 보완하세요.
 - **`EVIDENCE BLOCKED` (`evidence` 문서 삭제 차단)**: `kb/tracking/` 같은 1차 원천 문서를 과도하게 줄였을 때 발생합니다. 원문을 복원하거나 세부 노트로 분리하세요.
+- **`kb/log.md` 항목 길이 초과 (`200자` 초과 차단 / `120자` 초과 경고)**: 변경 이력 1줄 요약을 짧게 줄인 뒤 다시 스테이징하세요.
 - **Factory 스킬 미러 불일치** *(템플릿 자체 수정 시)*: `uv run --script scripts/sync_desk.py` 실행 후 `.agents/skills/`와 `.claude/skills/`를 함께 스테이징하세요.
 
 **Q6. 작업장 폴더 위치를 옮겼거나 편집기 저장 후 `CLAUDE.md` / `.claude/skills` 링크가 풀렸어요.**
@@ -341,7 +355,7 @@ uv run --script scripts/check_desk.py
 
 ---
 
-## 7. 기술 참고
+## 7. 기술 참고 및 라이선스
 
 ### Factory Mode vs Active Desk Mode 비교
 
@@ -365,6 +379,7 @@ workshop-desk-template/
 ├── .gitattributes                            # UTF-8 / LF 크로스플랫폼 줄바꿈 강제
 ├── .gitignore                                # .env, 키 파일, 로컬 MCP 설정, imports/* 원천 제외
 ├── .env.example                              # 로컬 시크릿 빈칸 템플릿
+├── .okf-garden.yaml                          # OKF v0.3 가드닝·불변성 정책 설정
 ├── .github/
 │   └── workflows/
 │       └── ci.yml                            # macOS + Windows 크로스플랫폼 클린룸 E2E 검증 CI
